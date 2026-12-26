@@ -1,0 +1,465 @@
+diff --git a/app/lib/desktop/ui/desktop_frame.dart b/app/lib/desktop/ui/desktop_frame.dart
+index e434e44db9df24bae116086e40c71b9dee85bbe1..2afc6b7c52cff04d52fa18b8efdff9903f20d57f 100644
+--- a/app/lib/desktop/ui/desktop_frame.dart
++++ b/app/lib/desktop/ui/desktop_frame.dart
+@@ -48,6 +48,7 @@ import 'desktop_sidebar.dart';
+ import 'desktop_title_bar.dart';
+ import 'devices_page.dart';
+ import 'first_run.dart';
++import '../../remote/neko/mode.dart';
+ import 'right_click.dart';
+ import 'window_controls.dart' show windowControlsProvider;
+ 
+@@ -134,6 +135,7 @@ class DesktopFrameState extends ConsumerState<DesktopFrame> with SingleTickerPro
+   NavigatorState? get _front => _navigators[ref.read(desktopSectionProvider)]!.currentState;
+ 
+   void show(DesktopSection section) {
++    if (section == DesktopSection.devices && ref.read(nekoPeerProvider) != null) return;
+     if (section == DesktopSection.agents) {
+       unawaited(ref.read(agentBackendsScanProvider.notifier).maybeRefresh());
+     }
+diff --git a/app/lib/desktop/ui/desktop_sidebar.dart b/app/lib/desktop/ui/desktop_sidebar.dart
+index a9b29ab9bc725f9ca91663b8c64155c533e35fe4..1f83f0f4496e831e4a75f7327b508570c97a77e5 100644
+--- a/app/lib/desktop/ui/desktop_sidebar.dart
++++ b/app/lib/desktop/ui/desktop_sidebar.dart
+@@ -25,6 +25,7 @@ import 'package:flutter/material.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+ import '../../l10n/l10n.dart';
++import '../../remote/neko/mode.dart';
+ import '../../state/agent_backend_state.dart';
+ import '../../state/agent_known_state.dart';
+ import '../../state/agent_live_state.dart';
+@@ -189,11 +190,12 @@ class _Nav extends ConsumerWidget {
+   Widget build(BuildContext context, WidgetRef ref) {
+     final l10n = context.l10n;
+     final waiting = ref.watch(hiveProvider.select((h) => h.rooms.where((room) => room.question != null).length));
+-    final online = ref.watch(thisComputerProvider.select((c) => c.gateway?.devices.where((d) => d.online).length)) ?? 0;
++    final tunnel = ref.watch(nekoPeerProvider) != null;
++    final online = tunnel ? 0 : ref.watch(thisComputerProvider.select((c) => c.gateway?.devices.where((d) => d.online).length)) ?? 0;
+     final items = [
+       (DesktopSection.chat, AppIcons.conversations, l10n.desktopChats, null),
+       (DesktopSection.hive, AppIcons.hive, l10n.hiveTitle, waiting > 0 ? '$waiting' : null),
+-      (DesktopSection.devices, AppIcons.computer, l10n.desktopDevices, online > 0 ? '$online' : null),
++      if (!tunnel) (DesktopSection.devices, AppIcons.computer, l10n.desktopDevices, online > 0 ? '$online' : null),
+       (DesktopSection.agents, AppIcons.subagents, l10n.desktopAgents, null),
+     ];
+     final index = items.indexWhere((item) => item.$1 == section);
+@@ -742,12 +744,17 @@ class _Foot extends ConsumerWidget {
+   @override
+   Widget build(BuildContext context, WidgetRef ref) {
+     final l10n = context.l10n, theme = Theme.of(context), colors = DshColors.of(context);
+-    final (phase, hostName, online) = ref.watch(
++    final peer = ref.watch(nekoPeerProvider);
++    final (phase, hostName, online) = peer != null
++        ? (ThisComputerPhase.ready, 'NekoTunnel', ref.watch(nekoOnlineProvider).value == true ? 1 : 0)
++        : ref.watch(
+       thisComputerProvider.select(
+         (c) => (c.phase, c.gateway?.name ?? '', c.gateway?.devices.where((d) => d.online).length ?? 0),
+       ),
+     );
+-    final (tone, line) = switch (phase) {
++    final (tone, line) = peer != null
++        ? (online > 0 ? StatusTone.ok : StatusTone.busy, online > 0 ? peer : l10n.remoteReconnecting)
++        : switch (phase) {
+       ThisComputerPhase.starting => (StatusTone.busy, l10n.desktopStarting),
+       ThisComputerPhase.failed => (StatusTone.error, l10n.desktopFailed),
+       ThisComputerPhase.ready => (
+@@ -809,7 +816,7 @@ class _Foot extends ConsumerWidget {
+                   child: Tooltip(
+                     message: open ? '' : '$name · $line',
+                     child: DesktopHover(
+-                      onTap: onDevices,
++                      onTap: peer == null ? onDevices : null,
+                       semanticLabel: '$name，$line',
+                       child: Stack(
+                         children: [
+diff --git a/app/lib/main.dart b/app/lib/main.dart
+index 16e604aa505d6f9d007966b3941e9644ba70acf8..5a9f3e6409c32ec9a862013218c6590516931963 100644
+--- a/app/lib/main.dart
++++ b/app/lib/main.dart
+@@ -16,6 +16,8 @@ import 'diagnostics/app_error_log.dart';
+ import 'feel/feel.dart';
+ import 'launch/launch_state.dart';
+ import 'links/page_links.dart' show registerPageLink, tavernPageLink;
++import 'remote/neko/bridge.dart';
++import 'remote/neko/desktop.dart';
+ import 'runtime/local_paths.dart';
+ import 'state/agent_backend_state.dart' show AgentBackendChoiceController;
+ import 'state/hosts_state.dart' show HostRef;
+@@ -33,6 +35,7 @@ Future<void> _startApp([List<String> args = const []]) async {
+   if (!frameProbeEnabled) SteadyFrameBinding();
+   WidgetsFlutterBinding.ensureInitialized();
+   appErrorCapture.install();
++  final bridge = isDesktop ? NekoBridge.fromEnvironment() : null;
+   // The first frame is already in the chosen language (设置 → 语言), and is the launch
+   // window's own picture (启动画面, lib/launch/launch_state.dart).
+   // Preload language, launch frame, local paths, and startup agent so frame 1
+@@ -41,7 +44,7 @@ Future<void> _startApp([List<String> args = const []]) async {
+     AppLanguageController.load(),
+     LaunchController.begin(),
+     LocalPaths.load(),
+-    AgentBackendChoiceController.preload(defaultHost: isDesktop ? HostRef.thisComputer : HostRef.local),
++    if (bridge == null) AgentBackendChoiceController.preload(defaultHost: isDesktop ? HostRef.thisComputer : HostRef.local),
+   ]);
+   // MIT / OFL notices must ship with the APK, not just the sources.
+   // 声音与触感: the stored choices and the launch sound first; the remaining 16 WAVs
+@@ -56,6 +59,11 @@ Future<void> _startApp([List<String> args = const []]) async {
+   if (isDesktop) {
+     // No system bars to colour; the window is set up (frameless, remembered place, tray) first.
+     await DesktopWindow.instance.init(startMinimized: args.contains('--minimized'));
++    if (bridge != null) {
++      runApp(nekoDesktop(bridge));
++      _scheduleDeferredWarmup();
++      return;
++    }
+     final container = ProviderContainer(
+       overrides: [...thisComputerOverrides(), windowControlsProvider.overrideWithValue(DesktopWindow.instance)],
+     );
+diff --git a/app/lib/remote/neko/bridge.dart b/app/lib/remote/neko/bridge.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..4b82221a802f9aa6c90468afc61a4ee930bff961
+--- /dev/null
++++ b/app/lib/remote/neko/bridge.dart
+@@ -0,0 +1,39 @@
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:dsh_client/dsh_client.dart';
++
++/// A single process-scoped capability passed by the local NekoTunnel SDK.
++/// It must never enter the saved hosts, pairing, or diagnostics stores.
++class NekoBridge {
++  NekoBridge._(this.peer, this._base, this._cookie);
++  final String peer;
++  final Uri _base;
++  final DshCookie _cookie;
++
++  static NekoBridge? fromEnvironment() {
++    final raw = Platform.environment['NEKO_BRIDGE'];
++    if (raw == null) return null;
++    final obj = jsonDecode(raw) as Map<String, dynamic>;
++    final u = Uri.parse(obj['origin'] as String);
++    final name = obj['name'] as String;
++    final secret = obj['secret'] as String;
++    final peer = obj['peer'] as String;
++    if (u.scheme != 'http' ||
++        u.host != '127.0.0.1' ||
++        !u.hasPort ||
++        u.port == 0 ||
++        u.userInfo.isNotEmpty ||
++        u.path.isNotEmpty ||
++        u.hasQuery ||
++        u.hasFragment ||
++        !RegExp(r'^dsh-auth-neko-[0-9a-f]{20}$').hasMatch(name) ||
++        !RegExp(r'^[0-9a-f]{64}$').hasMatch(secret) ||
++        !RegExp(r'^[a-zA-Z0-9_-]{1,64}$').hasMatch(peer)) {
++      throw FormatException('Invalid local NekoTunnel bridge');
++    }
++    return NekoBridge._(peer, u, DshCookie(name: name, value: secret, authority: u.authority));
++  }
++
++  Future<DshClient> connect() => DshClient.connectCarrier(DshHttpCarrier(DshConnection(_base, cookie: _cookie)));
++}
+diff --git a/app/lib/remote/neko/desktop.dart b/app/lib/remote/neko/desktop.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..baa85ea8f8dcf37d963a42c5e3e237c1894f2825
+--- /dev/null
++++ b/app/lib/remote/neko/desktop.dart
+@@ -0,0 +1,62 @@
++import 'dart:async';
++
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++import '../../app.dart';
++import '../../desktop/ui/desktop_layout_state.dart';
++import '../../desktop/ui/window_controls.dart';
++import '../../desktop/window.dart';
++import '../../state/connection_state.dart';
++import '../../state/hosts_state.dart';
++import '../../ui/shell/home_shell.dart';
++import 'bridge.dart';
++import 'mode.dart';
++
++class _RemoteLaunch extends DesktopFirstRunController {
++  @override
++  bool build() => true;
++}
++
++// This window is pinned to the peer the launcher authenticated. Never start
++// this computer's engine, restore an unrelated host or sync local API keys.
++class _PinnedHost extends ActiveHostController {
++  @override
++  HostRef build() => ref.read(defaultHostProvider);
++
++  @override
++  Future<void> get ready => Future.value();
++
++  @override
++  void select(HostRef host) {}
++}
++
++ProviderScope nekoDesktop(NekoBridge bridge) {
++  final host = HostRef.computer('neko-${bridge.peer}');
++  final remote = FutureProvider<HostConnection>((ref) async {
++    final client = await bridge.connect();
++    if (!ref.mounted) {
++      await client.close();
++      throw StateError('NekoTunnel window closed');
++    }
++    ref.onDispose(() => unawaited(client.close()));
++    return HostConnection(
++      client: client,
++      isLocal: false,
++      kind: host.kind,
++      hostId: host.id,
++      name: 'NekoTunnel · ${bridge.peer}',
++    );
++  });
++  return ProviderScope(
++    overrides: [
++      nekoPeerProvider.overrideWithValue(bridge.peer),
++      desktopFirstRunDoneProvider.overrideWith(_RemoteLaunch.new),
++      defaultHostProvider.overrideWithValue(host),
++      activeHostProvider.overrideWith(_PinnedHost.new),
++      hostNameProvider(host).overrideWithValue('NekoTunnel · ${bridge.peer}'),
++      activeConnectionProvider.overrideWith((ref) => ref.watch(remote)),
++      windowControlsProvider.overrideWithValue(DesktopWindow.instance),
++    ],
++    child: const DshApp(home: HomeShell()),
++  );
++}
+diff --git a/app/lib/remote/neko/mode.dart b/app/lib/remote/neko/mode.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..2d6ca1bb8c81e528dc536694bc87bbd0b135dc5d
+--- /dev/null
++++ b/app/lib/remote/neko/mode.dart
+@@ -0,0 +1,16 @@
++import 'package:dsh_client/dsh_client.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++import '../../state/connection_state.dart';
++
++final nekoPeerProvider = Provider<String?>((ref) => null);
++
++final nekoOnlineProvider = StreamProvider.autoDispose<bool>((ref) async* {
++  final client = ref.watch(activeConnectionProvider).value?.client;
++  if (client == null) {
++    yield false;
++    return;
++  }
++  yield client.mux.state == DshConnectionState.connected;
++  yield* client.mux.states.map((state) => state == DshConnectionState.connected);
++});
+diff --git a/app/tool/neko_probe.dart b/app/tool/neko_probe.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..292c857d5f6491aeac4f655a40688acbd1cc4161
+--- /dev/null
++++ b/app/tool/neko_probe.dart
+@@ -0,0 +1,47 @@
++import 'dart:async';
++import 'dart:io';
++
++import 'package:dsh_app/remote/neko/bridge.dart';
++import 'package:dsh_client/dsh_client.dart';
++
++Future<void> main(List<String> args) async {
++  final client = await NekoBridge.fromEnvironment()!.connect();
++  try {
++    await client.listSessions();
++    stdout.writeln('dsh-Go listSessions OK');
++    if (args.isEmpty) return;
++    final s = await client.createSession(cwd: args.single);
++    stdout.writeln('dsh-Go createSession OK');
++    final id = 'probe-${DateTime.now().millisecondsSinceEpoch}';
++    await client.createTerminal(s.sessionId, id: id, cols: 90, rows: 24);
++    try {
++      final tty = client.attachTerminal(s.sessionId, id);
++      final ok = Completer<void>();
++      var got = '';
++      var sent = false;
++      final sub = tty.frames.listen(
++        (frame) {
++          if (tty.writable && !sent) sent = tty.write("printf 'neko%s\\n' 7260\r");
++          if (frame is TerminalOutput) {
++            got += frame.data;
++            if (got.contains('neko7260') && !ok.isCompleted) ok.complete();
++          }
++        },
++        onError: (Object e) {
++          if (!ok.isCompleted) ok.completeError(e);
++        },
++      );
++      try {
++        await ok.future.timeout(const Duration(seconds: 15));
++        stdout.writeln('dsh-Go PTY input/output OK');
++      } finally {
++        await sub.cancel();
++        await tty.close();
++      }
++    } finally {
++      await client.closeTerminal(s.sessionId, id);
++    }
++  } finally {
++    await client.close();
++  }
++}
+diff --git a/app/tool/neko_window_probe.dart b/app/tool/neko_window_probe.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..1245898884844cc2bc31ab9c769d1e3bf6815488
+--- /dev/null
++++ b/app/tool/neko_window_probe.dart
+@@ -0,0 +1,139 @@
++// Build separately with flutter build windows --debug --target tool/neko_window_probe.dart
++// Exercises the actual application entry, native plugins and desktop ProviderScope.
++import 'dart:async';
++import 'dart:io';
++import 'dart:convert';
++
++import 'package:dsh_app/state/sessions_state.dart';
++
++import 'package:dsh_client/dsh_client.dart';
++
++import 'package:dsh_app/main.dart' as app;
++import 'package:dsh_app/state/connection_state.dart';
++import 'package:dsh_app/state/hosts_state.dart';
++import 'package:dsh_app/ui/shell/home_shell.dart';
++import 'package:flutter/widgets.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++Future<void> main() async {
++  if (!Platform.environment.containsKey('NEKO_BRIDGE')) exit(2);
++  final log = File(Platform.environment['NEKO_PROBE_STATUS']!);
++  void report(String text) => log.writeAsStringSync('$text\n', mode: FileMode.append, flush: true);
++  report('entry');
++  final deadline = Timer(const Duration(seconds: 140), () {
++    report('timeout');
++    exit(1);
++  });
++  try {
++    await app.main(['--minimized']);
++    report('shell starting');
++    final handler = FlutterError.onError;
++    var errors = 0;
++    FlutterError.onError = (d) {
++      if (errors++ < 4) {
++        report(
++          'Flutter: ${d.exception.runtimeType} ${d.exceptionAsString().split('\n').first} ${d.context?.toDescription()}',
++        );
++      }
++      handler?.call(d);
++    };
++    for (var i = 0; i < 210; i++) {
++      await Future<void>.delayed(const Duration(milliseconds: 250));
++      Element? home;
++      void visit(Element e) {
++        if (e.widget is HomeShell) home = e;
++        if (home == null) e.visitChildren(visit);
++      }
++
++      WidgetsBinding.instance.rootElement?.visitChildren(visit);
++      if (home == null) continue;
++      final scope = ProviderScope.containerOf(home!, listen: false);
++      final active = scope.read(activeHostProvider);
++      final state = scope.read(activeConnectionProvider);
++      if (state.hasError) throw state.error!;
++      final connection = state.value;
++      if (connection == null) continue;
++      if (!active.id.startsWith('neko-') || connection.hostId != active.id || connection.isLocal) {
++        throw StateError('not on the NekoTunnel host');
++      }
++      final sessions = await connection.client.listSessions();
++      report('remote ready: ${sessions.length} sessions');
++      if (Platform.environment['NEKO_SANDBOX_TASK'] == 'square') {
++        final id = sessions.singleWhere((s) => s.cwd == '/work' && !s.running).sessionId;
++        scope.read(currentSessionProvider.notifier).select(id);
++        await testHandoff(connection.client, id, report);
++      }
++      await Future<void>.delayed(const Duration(seconds: 3));
++      if (errors > 0) throw StateError('widget error');
++      report('PASS desktop');
++      deadline.cancel();
++      exit(0);
++    }
++    throw StateError('shell not connected');
++  } catch (e, st) {
++    if (e is DshHttpException) report('HTTP ${e.statusCode}');
++    report('FAIL ${e.runtimeType} ${st.toString().split('\n').take(4).join(' ')}');
++    exit(1);
++  }
++}
++
++// This separate test entry is never compiled into the normal app. It will
++// operate only on the disposable /work sample after the first client's edit.
++Future<void> testHandoff(DshClient client, String id, void Function(String) report) async {
++  final ready = Completer<SessionSnapshotEvent>();
++  final done = Completer<TurnEndedEvent>();
++  var chunks = 0;
++  var tools = 0;
++  final sub = client.watch(id).listen((event) {
++    if (event is SessionSnapshotEvent && !ready.isCompleted) ready.complete(event);
++    if (event is AssistantChunkEvent) chunks++;
++    if (event is ToolCallEvent) tools++;
++    if (event is TurnEndedEvent && ready.isCompleted && !done.isCompleted) done.complete(event);
++  });
++  try {
++    final first = await ready.future.timeout(const Duration(seconds: 15));
++    final prior = first.events.whereType<AssistantMessageEvent>().map((e) => jsonEncode(e.data)).join();
++    if (first.header.cwd != '/work' || !prior.contains('DOUBLE_OK') || prior.contains('SQUARE_OK')) {
++      throw StateError('sample already processed or mismatched');
++    }
++    report('Harness history verified: ${first.cursor}');
++    final receipt = await client.uploadFile(id, utf8.encode('sample attachment\n'), name: 'handoff.txt');
++    if (receipt.receiptId.isEmpty) throw StateError('attachment failed');
++    report('attachment accepted');
++    await client.prompt(
++      id,
++      '仅在 /work 的样例中，将 math.js 的 square 修正为 x * x，不改 double。运行 node square.test.js 验证。不要访问其他目录、联网或提交。最后简短回答 SQUARE_OK。',
++    );
++    report('submitted once from dsh-Go');
++    final finish = await done.future.timeout(const Duration(seconds: 85));
++    report('turn: ${finish.reason.kind}, stream chunks: $chunks, tools: $tools');
++    if (finish.reason.kind != 'completed') throw StateError('turn incomplete');
++    final ttyId = 'verify-${DateTime.now().millisecondsSinceEpoch}';
++    await client.createTerminal(id, id: ttyId, cols: 100, rows: 24);
++    final tty = client.attachTerminal(id, ttyId);
++    var text = '';
++    var sent = false;
++    final ok = Completer<void>();
++    final frames = tty.frames.listen((frame) {
++      if (!sent && tty.writable) {
++        sent = tty.write(
++          "node double.test.js && node square.test.js && git diff -- math.js && printf 'checks:%s\\n' passed\r",
++        );
++      }
++      if (frame is TerminalOutput) text += frame.data;
++      if (!ok.isCompleted && text.contains('checks:passed') && text.contains('x * x') && text.contains('x * 2')) {
++        ok.complete();
++      }
++    });
++    try {
++      await ok.future.timeout(const Duration(seconds: 15));
++      report('PTY both Node checks and Git diff verified');
++    } finally {
++      await frames.cancel();
++      await tty.close();
++      await client.closeTerminal(id, ttyId);
++    }
++  } finally {
++    await sub.cancel();
++  }
++}
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 07bb37161ff109cb56b5a1db7eca5d507bbfd8ca..440dbdbfbbe8e93be71f3bd1b438caac8234158b 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -1,5 +1,9 @@
+ # dsh-Go 架构与代码地图
+ 
++## NekoTunnel 桌面接入
++
++桌面启动器只向新进程传递一次本地访问能力 `NEKO_BRIDGE`。入口 `app/lib/main.dart` 在启动本地引擎之前选择 `app/lib/remote/neko/desktop.dart`。该窗口通过 `bridge.dart` 将受限回环连接交给 `DshHttpCarrier`，沿用原有会话、事件和终端 API。`mode.dart` 为侧栏提供已选设备和连接状态。启动参数没有该能力时，原本的主机和配对路径不变。联调用 `app/tool/neko_probe.dart` 与 `app/tool/neko_window_probe.dart`。
++
+ > 源码与测试是唯一事实源；本文与源码冲突时以源码为准。本文仅记录跨端通用结构，不写易过期的数量统计或私有环境假设。
+ 
+ ## 给 AI Agent 的读图与改码导航协议

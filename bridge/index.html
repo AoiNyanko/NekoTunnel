@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>NekoTunnel · 远程工作区</title>
+<link rel="stylesheet" href="ui.css">
+<header><svg width="34" height="34" viewBox="0 0 36 36" fill="none"><rect width="36" height="36" rx="10" fill="#1951cf"/><path d="M9 24V10l18 16V12M6 16l3-6 6 3M21 23l6 3 3-6" stroke="white" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><b>NekoTunnel</b><span id="device">本机身份</span></header>
+<main>
+<h1>连接远程工作区</h1>
+<p>认证后，在独立窗口中使用远端的项目、会话和终端。</p>
+<form autocomplete="off">
+<fieldset><label><input name="client" type="radio" value="harness" checked>DeepSeek Harness</label><label><input name="client" type="radio" value="go" id="go">dsh-Go</label></fieldset>
+<label>远端设备 ID<input name="peer" placeholder="输入无头节点的 RustDesk ID" required maxlength="64" pattern="[A-Za-z0-9_\-]+"></label>
+<label>访问密码<input type="password" name="password" required placeholder="不会保存到本机磁盘" autocomplete="off"></label>
+<div class="row"><label>动态验证码<input name="otp" placeholder="按需填写" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"></label>
+<label>连接路径<select name="route"><option value="auto">自动选择</option><option value="direct">仅直连</option><option value="relay">仅中继</option><option value="tcp">TCP 直连</option></select></label></div>
+<button type="submit" disabled>连接工作区　→</button>
+</form>
+<output role="status" id="status"></output>
+</main>
+<footer><span>关闭此窗口将断开所有会话</span><button type="button" id="copy" disabled>复制授权公钥</button></footer>
+<script src="ui.js"></script></html>

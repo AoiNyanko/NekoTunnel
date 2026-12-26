@@ -1,0 +1,508 @@
+use anyhow::{bail, ensure, Context, Result};
+use base::message_proto as rd;
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use hbb_common::{
+    config::compute_permanent_password_h1 as h1,
+    protobuf::Message,
+    rendezvous_proto::IdPk,
+    sodiumoxide::{
+        crypto::{box_, secretbox, sign},
+        utils::memcmp,
+    },
+    tcp::{self, FramedStream as Wire, KxTranscript},
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+const V1: &[u8] = b"nekotunnel/1+yamux";
+const EXT: u32 = 31001;
+#[cfg(test)]
+#[path = "identity_tests.rs"]
+mod tests;
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub id: String,
+    pub server: String,
+    pub relay: String,
+    pub key: String,
+    pub uuid: String,
+    secret: String,
+    salt: String,
+    verifier: String,
+    #[serde(default)]
+    totp: Option<String>,
+    pub services: BTreeMap<String, String>,
+    pub grants: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub legacy_files: Option<PathBuf>,
+    #[serde(default)]
+    pub legacy_terminal: bool,
+}
+
+pub fn password() -> Result<String> {
+    if let Ok(p) = std::env::var("NEKO_PASSWORD") {
+        return Ok(p);
+    }
+    let mut s = String::new();
+    std::io::stdin().read_line(&mut s)?;
+    ensure!(!s.trim_end().is_empty(), "supply the password on stdin");
+    Ok(s.trim_end_matches(['\r', '\n']).to_owned())
+}
+fn sk(c: &Config) -> Result<sign::SecretKey> {
+    sign::SecretKey::from_slice(&B64.decode(&c.secret)?).context("invalid secret key")
+}
+pub fn create(path: &Path, server: String, relay: String, key: String, host: bool) -> Result<()> {
+    let (_, secret) = sign::gen_keypair();
+    let salt = uuid::Uuid::new_v4().simple().to_string();
+    let verifier = if host {
+        let p = password()?;
+        ensure!(p.len() >= 12, "use at least 12 characters");
+        B64.encode(h1(&p, &salt))
+    } else {
+        String::new()
+    };
+    let c = Config {
+        id: (1000000000 + hbb_common::rand::random::<u32>() % 1000000000).to_string(),
+        server,
+        relay,
+        key,
+        uuid: uuid::Uuid::new_v4().to_string(),
+        secret: B64.encode(secret.0),
+        salt,
+        verifier,
+        totp: None,
+        services: BTreeMap::new(),
+        grants: BTreeMap::new(),
+        legacy_files: None,
+        legacy_terminal: false,
+    };
+    c.validate()?;
+    let mut opts = fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.write(true).create_new(true).open(path)?;
+    serde_json::to_writer_pretty(&mut f, &c)?;
+    f.sync_all()?;
+    c.show()
+}
+impl Config {
+    pub fn load(p: &Path) -> Result<Self> {
+        let file = fs::File::open(p)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            ensure!(
+                file.metadata()?.mode() & 0o077 == 0,
+                "config must be private (chmod 600)"
+            );
+        }
+        let c: Self = serde_json::from_reader(file)?;
+        c.validate()?;
+        Ok(c)
+    }
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.id.len() >= 6 && self.id.bytes().all(|b| b.is_ascii_digit()),
+            "invalid ID"
+        );
+        let _ = sk(self)?;
+        let _ = self.root()?;
+        ensure!(
+            !self.server.is_empty() && !self.relay.is_empty(),
+            "set server and relay"
+        );
+        ensure!(
+            self.verifier.is_empty() || B64.decode(&self.verifier)?.len() == 32,
+            "bad verifier"
+        );
+        ensure!(
+            cfg!(target_os = "linux") || (!self.legacy_terminal && self.legacy_files.is_none()),
+            "legacy services require Linux"
+        );
+        if let Some(path) = &self.legacy_files {
+            ensure!(
+                path.is_absolute() && path.is_dir() && path.parent().is_some(),
+                "choose a dedicated legacy share directory"
+            );
+        }
+        for (name, path) in &self.services {
+            ensure!(valid_service(name), "invalid service name");
+            if path == "builtin:echo" {
+                continue;
+            }
+            let endpoint = path.strip_prefix("scoped:").unwrap_or(path);
+            #[cfg(unix)]
+            ensure!(
+                Path::new(endpoint).is_absolute(),
+                "use an absolute Unix socket path"
+            );
+            #[cfg(windows)]
+            ensure!(
+                endpoint.starts_with(r"\\.\pipe\neko-"),
+                "only local neko- pipes are supported"
+            );
+        }
+        for (key, names) in &self.grants {
+            ensure!(
+                B64.decode(key)?.len() == 32,
+                "expected a controller public key"
+            );
+            ensure!(
+                !names.is_empty() && names.iter().all(|name| self.services.contains_key(name)),
+                "grant names must reference registered services"
+            );
+        }
+        if let Some(secret) = &self.totp {
+            use totp_rs::{Algorithm, Secret, TOTP};
+            TOTP::new(
+                Algorithm::SHA1,
+                6,
+                1,
+                30,
+                Secret::Encoded(secret.clone()).to_bytes()?,
+            )?;
+        }
+        Ok(())
+    }
+    pub fn store(&self, path: &Path) -> Result<()> {
+        self.validate()?;
+        let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let mut opts = fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.write(true).create_new(true).open(&tmp)?;
+        let result = (|| -> Result<()> {
+            serde_json::to_writer_pretty(&mut f, self)?;
+            f.sync_all()?;
+            drop(f);
+            fs::rename(&tmp, path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
+    }
+    pub fn root(&self) -> Result<sign::PublicKey> {
+        sign::PublicKey::from_slice(&B64.decode(&self.key)?).context("bad hbbs key")
+    }
+    pub fn pk(&self) -> Result<sign::PublicKey> {
+        Ok(sk(self)?.public_key())
+    }
+    pub fn show(&self) -> Result<()> {
+        println!(
+            "{}",
+            serde_json::json!({"id":self.id,"public":B64.encode(self.pk()?.0)})
+        );
+        Ok(())
+    }
+    pub fn same_registration(&self, next: &Self) -> bool {
+        self.id == next.id
+            && self.uuid == next.uuid
+            && self.secret == next.secret
+            && self.server == next.server
+            && self.relay == next.relay
+            && self.key == next.key
+    }
+    pub fn can_serve(&self) -> bool {
+        !self.verifier.is_empty()
+    }
+    pub fn allowed(&self, key: &str, name: &str) -> bool {
+        self.services.contains_key(name)
+            && self
+                .grants
+                .get(key)
+                .is_some_and(|v| v.iter().any(|s| s == name))
+    }
+}
+pub fn valid_service(name: &str) -> bool {
+    (1..=96).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+pub async fn packet(w: &mut Wire) -> Result<Vec<u8>> {
+    loop {
+        let b = w.next().await.context("peer closed")??;
+        if b.is_empty() {
+            continue;
+        }
+        ensure!(b.len() > 1, "truncated packet");
+        return Ok(b.to_vec());
+    }
+}
+fn capability(m: &impl Message) -> bool {
+    matches!(m.special_fields().unknown_fields().get(EXT), Some(hbb_common::protobuf::UnknownValueRef::LengthDelimited(v)) if v==V1)
+}
+fn mark(m: &mut impl Message) {
+    m.mut_special_fields()
+        .mut_unknown_fields()
+        .add_length_delimited(EXT, V1.to_vec());
+}
+fn identify(data: &[u8], key: &sign::PublicKey, id: &str) -> Result<IdPk> {
+    let raw = sign::verify(data, key).map_err(|_| anyhow::anyhow!("invalid signed identity"))?;
+    let msg = IdPk::parse_from_bytes(&raw)?;
+    ensure!(msg.id == id && msg.pk.len() == 32, "wrong identity");
+    Ok(msg)
+}
+
+fn proof(h: &[u8], challenge: &str) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(h)
+        .chain_update(challenge.as_bytes())
+        .finalize()
+        .into()
+}
+#[derive(Serialize, Deserialize)]
+struct Auth {
+    key: String,
+    signature: String,
+    response: String,
+    otp: Option<String>,
+    #[serde(default)]
+    baseline: bool,
+}
+// The client's long-term key signs the live exchange, not a reusable ID.
+fn binding(host: &[u8], client: &[u8], challenge: &str) -> Vec<u8> {
+    [V1, host, client, challenge.as_bytes()].concat()
+}
+pub async fn dial(
+    w: &mut Wire,
+    c: &Config,
+    id: &str,
+    cert: &[u8],
+    pass: &str,
+    otp: Option<String>,
+    baseline: bool,
+) -> Result<()> {
+    w.0.codec_mut().set_max_packet_length(65536);
+    let p = identify(cert, &c.root()?, id)?;
+    let pk = sign::PublicKey::from_slice(&p.pk).context("bad host public key")?;
+    let hello = rd::Message::parse_from_bytes(&packet(w).await?)?;
+    let peer = identify(&hello.signed_id().id, &pk, id)?;
+    ensure!(capability(&peer), "target does not support NekoTunnel v1");
+    let picked = tcp::kx_version_for(peer.kx_version);
+    ensure!(picked == 1, "split keys required");
+    let (a, b) = box_::gen_keypair();
+    let key = secretbox::gen_key();
+    let sealed = box_::seal(
+        &key.0,
+        &box_::Nonce([0; 24]),
+        &box_::PublicKey::from_slice(&peer.pk).context("invalid ephemeral key")?,
+        &b,
+    );
+    let mut reply = rd::PublicKey {
+        asymmetric_value: a.0.to_vec().into(),
+        symmetric_value: sealed.into(),
+        kx_version: picked,
+        ..Default::default()
+    };
+    mark(&mut reply);
+    let mut msg = rd::Message::new();
+    msg.set_public_key(reply);
+    w.send(&msg).await?;
+    w.set_key_split(
+        key,
+        true,
+        &KxTranscript {
+            initiator_pk: &a.0,
+            responder_pk: &peer.pk,
+            advertised: peer.kx_version,
+            picked,
+        },
+    )?;
+    let hash = rd::Message::parse_from_bytes(&packet(w).await?)?;
+    let hash = hash.hash();
+    ensure!(
+        hash.challenge.len() >= 32 && !hash.salt.is_empty(),
+        "invalid challenge"
+    );
+    let sig = sign::sign_detached(&binding(&peer.pk, &a.0, &hash.challenge), &sk(c)?);
+    let login = Auth {
+        key: B64.encode(c.pk()?.0),
+        signature: B64.encode(sig.to_bytes()),
+        response: B64.encode(proof(&h1(pass, &hash.salt), &hash.challenge)),
+        otp,
+        baseline,
+    };
+    w.send_raw(serde_json::to_vec(&login)?).await?;
+    ensure!(packet(w).await? == V1, "tunnel login refused");
+    Ok(())
+}
+
+#[derive(Default, Clone)]
+pub struct Attempts(Arc<Mutex<Vec<Instant>>>);
+impl Attempts {
+    fn check(&self) -> Result<()> {
+        let mut recent = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("login unavailable"))?;
+        recent.retain(|t| t.elapsed() < Duration::from_secs(60));
+        ensure!(recent.len() < 12, "login rate limit");
+        recent.push(Instant::now());
+        Ok(())
+    }
+    fn success(&self) {
+        if let Ok(mut m) = self.0.lock() {
+            m.pop();
+        }
+    }
+}
+pub enum Access {
+    Named(String),
+    Baseline,
+    Legacy(Box<rd::LoginRequest>),
+}
+
+pub async fn accept(w: &mut Wire, c: &Config, limits: &Attempts, policy: u64) -> Result<Access> {
+    w.0.codec_mut().set_max_packet_length(65536);
+    let (a, b) = box_::gen_keypair();
+    let advertised = tcp::KX_VERSION_LATEST;
+    let mut info = IdPk {
+        id: c.id.clone(),
+        pk: a.0.to_vec().into(),
+        kx_version: advertised,
+        ..Default::default()
+    };
+    mark(&mut info);
+    let mut msg = rd::Message::new();
+    msg.set_signed_id(rd::SignedId {
+        id: sign::sign(&info.write_to_bytes()?, &sk(c)?).into(),
+        ..Default::default()
+    });
+    w.send(&msg).await?;
+    let reply = rd::Message::parse_from_bytes(&packet(w).await?)?;
+    let pk = reply.public_key();
+    let named = capability(pk);
+    let files = policy & (1 << 3) != 0 && c.legacy_files.is_some();
+    let terminal = policy & (1 << 6) != 0 && c.legacy_terminal;
+    if named {
+        ensure!(policy & (1 << 7) != 0, "tunnel disallowed by policy")
+    } else {
+        ensure!(
+            cfg!(target_os = "linux") && c.totp.is_none() && (files || terminal),
+            "legacy disabled"
+        )
+    }
+    let picked = pk.kx_version;
+    ensure!(
+        picked <= advertised && (!named || picked == 1),
+        "unsupported KX"
+    );
+    let key = tcp::Encrypt::decode(&pk.symmetric_value, &pk.asymmetric_value, &b)?;
+    if picked == 1 {
+        w.set_key_split(
+            key,
+            false,
+            &KxTranscript {
+                initiator_pk: &pk.asymmetric_value,
+                responder_pk: &a.0,
+                advertised,
+                picked,
+            },
+        )?;
+    } else {
+        w.set_key(key)
+    }
+    let challenge = uuid::Uuid::new_v4().simple().to_string();
+    let mut msg = rd::Message::new();
+    msg.set_hash(rd::Hash {
+        salt: c.salt.clone(),
+        challenge: challenge.clone(),
+        ..Default::default()
+    });
+    w.send(&msg).await?;
+    let login = packet(w).await?;
+    let expected = proof(&B64.decode(&c.verifier)?, &challenge);
+    if !named {
+        let mut msg = rd::Message::parse_from_bytes(&login)?;
+        // A classic controller sends an empty request before showing its
+        // password dialog. Never accept click-to-approve or desktop fallback.
+        for _ in 0..4 {
+            ensure!(msg.has_login_request(), "expected a typed login");
+            let lr = msg.take_login_request();
+            let enabled = (lr.has_file_transfer() && files) || (lr.has_terminal() && terminal);
+            if enabled && !lr.password.is_empty() {
+                limits.check()?;
+                if memcmp(&lr.password, &expected) {
+                    limits.success();
+                    return Ok(Access::Legacy(Box::new(lr)));
+                }
+            }
+            let mut error = rd::LoginResponse::new();
+            error.set_error(
+                if !enabled {
+                    "Unsupported connection type"
+                } else if lr.password.is_empty() {
+                    "Empty Password"
+                } else {
+                    "Wrong Password"
+                }
+                .into(),
+            );
+            msg.set_login_response(error);
+            w.send(&msg).await?;
+            ensure!(enabled, "legacy mode refused");
+            msg = rd::Message::parse_from_bytes(&packet(w).await?)?;
+        }
+        bail!("legacy login refused")
+    }
+    limits.check()?;
+    let auth: Auth = serde_json::from_slice(&login)?;
+    let allowed =
+        c.grants.contains_key(&auth.key) && memcmp(&B64.decode(&auth.response)?, &expected);
+    let signing = sign::PublicKey::from_slice(&B64.decode(&auth.key)?).context("bad client key")?;
+    let sig = sign::Signature::from_bytes(&B64.decode(&auth.signature)?)
+        .map_err(|_| anyhow::anyhow!("bad signature"))?;
+    let valid = sign::verify_detached(
+        &sig,
+        &binding(&a.0, &pk.asymmetric_value, &challenge),
+        &signing,
+    );
+    let otp = match &c.totp {
+        None => true,
+        Some(secret) => {
+            use totp_rs::{Algorithm, Secret, TOTP};
+            let totp = TOTP::new(
+                Algorithm::SHA1,
+                6,
+                1,
+                30,
+                Secret::Encoded(secret.clone()).to_bytes()?,
+            )?;
+            totp.check_current(auth.otp.as_deref().unwrap_or_default())?
+        }
+    };
+    if !allowed || !valid || !otp {
+        w.send_raw(b"refused".to_vec()).await?;
+        bail!("login refused")
+    }
+    limits.success();
+    if auth.baseline {
+        ensure!(
+            c.allowed(&auth.key, "echo") && c.services["echo"] == "builtin:echo",
+            "baseline disabled"
+        );
+        w.send_raw(V1.to_vec()).await?;
+        return Ok(Access::Baseline);
+    }
+    w.send_raw(V1.to_vec()).await?;
+    Ok(Access::Named(auth.key))
+}
