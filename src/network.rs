@@ -24,6 +24,23 @@ const WAIT: Duration = Duration::from_secs(7);
 const DIRECT: Duration = Duration::from_secs(3);
 const VERSION: &str = "1.5.0";
 
+// Explicit opt-in. Keep addresses, identity and credentials out of diagnostics.
+macro_rules! route_trace {
+    ($($arg:tt)*) => {
+        if std::env::var_os("NEKO_TRACE_ROUTE").is_some() {
+            eprintln!("route trace: {}", format_args!($($arg)*));
+        }
+    };
+}
+
+fn family(addr: SocketAddr) -> &'static str {
+    if addr.is_ipv4() {
+        "v4"
+    } else {
+        "v6"
+    }
+}
+
 #[derive(Copy, Clone, clap::ValueEnum, Debug, PartialEq)]
 pub enum Route {
     Auto,
@@ -191,10 +208,34 @@ async fn direct(
 ) -> Result<(Wire, &'static str)> {
     if let Some(u) = udp {
         u.connect(addr).await?;
-        let stream = quic_stream::connect_direct_with_offer(u, DIRECT).await?;
+        let start = tokio::time::Instant::now();
+        // The RustDesk offer window is 400 ms. When NAT discovery or the
+        // listener starts late, send one fresh hello on the same mapping.
+        // Do not retry a handshake, login, or any application bytes.
+        let stream = match quic_stream::connect_direct_with_offer(u.clone(), DIRECT).await {
+            Err(e) if e.to_string() == "direct QUIC offer not received" => {
+                route_trace!("{} QUIC offer timeout, retrying hello", family(addr));
+                quic_stream::connect_direct_with_offer(u, DIRECT).await
+            }
+            result => result,
+        };
+        route_trace!(
+            "{} QUIC connected={} elapsed={}ms",
+            family(addr),
+            stream.is_ok(),
+            start.elapsed().as_millis()
+        );
+        let stream = stream?;
         return Ok((as_wire(stream)?, "quic"));
     }
     let bind = (!lan && local.is_ipv4() == addr.is_ipv4()).then_some(local);
+    route_trace!(
+        "tcp: local={} peer={} port-reuse={} lan={}",
+        family(local),
+        family(addr),
+        bind.is_some(),
+        lan
+    );
     let deadline = tokio::time::Instant::now() + Duration::from_millis(2600);
     let mut last_err = None;
     loop {
@@ -230,6 +271,14 @@ pub async fn dial(c: &Config, id: &str, route: Route) -> Result<(Wire, Vec<u8>, 
     };
     let mut s = tcp(&c.server).await?;
     let local = s.local_addr();
+    route_trace!(
+        "dial: route={:?} signalling={} udp4={} explicit4={} udp6={}",
+        route,
+        family(local),
+        probe.is_some(),
+        probe.as_ref().is_some_and(|m| !m.encoded.is_empty()),
+        v6.is_some()
+    );
     let ph = rv::PunchHoleRequest {
         id: id.into(),
         licence_key: c.key.clone(),
@@ -265,6 +314,12 @@ pub async fn dial(c: &Config, id: &str, route: Route) -> Result<(Wire, Vec<u8>, 
                 !p.pk.is_empty(),
                 "no signed peer identity (offline, login required or invalid server key): {:?}",
                 p.failure
+            );
+            route_trace!(
+                "reply: udp={} lan={} peer6={}",
+                p.is_udp,
+                p.is_local(),
+                !p.socket_addr_v6.is_empty()
             );
             if let Some(w) = try_v6(v6, &p.socket_addr_v6, local).await {
                 return Ok((w, p.pk.to_vec(), "quic6"));
@@ -321,6 +376,7 @@ async fn try_v6(mapping: Option<Mapping>, encoded: &[u8], local: SocketAddr) -> 
 
 async fn accept_quic(s: Arc<UdpSocket>, peer: SocketAddr) -> Result<Wire> {
     s.connect(peer).await?;
+    route_trace!("{} QUIC listening", family(peer));
     let probe = common::probe(hbb_common::rand::random());
     let mut tick = interval(Duration::from_millis(120));
     let mut data = [0; 2048];
@@ -331,6 +387,7 @@ async fn accept_quic(s: Arc<UdpSocket>, peer: SocketAddr) -> Result<Wire> {
                 let Some(n)=punch_io(n)? else {continue};
                 let bytes=&data[..n];
                 if let Some(tid)=common::quic_hello_tid(bytes){
+                    route_trace!("{} QUIC hello received",family(peer));
                     match quic_stream::accept_direct_after_hello(s,peer,tid,DIRECT).await?{
                         quic_stream::DirectQuicAccept::Quic(q)=>return as_wire(q),
                         _=>bail!("no QUIC initial")
@@ -352,6 +409,12 @@ fn permissions(event: &R) -> u64 {
 }
 async fn accept_tcp_punch(local: SocketAddr, peer: Option<SocketAddr>) -> Result<Wire> {
     let listener = new_listener(local, true).await.ok();
+    route_trace!(
+        "tcp: local={} listening={} punching={}",
+        family(local),
+        listener.is_some(),
+        peer.is_some()
+    );
     let Some(peer_addr) = peer else {
         let listener = listener.context("failed to bind LAN listener")?;
         let (t, _) = listener.accept().await?;
@@ -365,6 +428,7 @@ async fn accept_tcp_punch(local: SocketAddr, peer: Option<SocketAddr>) -> Result
         loop {
             match listener.accept().await {
                 Ok((t, _)) => {
+                    route_trace!("tcp: accepted");
                     t.set_nodelay(true)?;
                     return Ok(Wire::from(t, local));
                 }
@@ -382,7 +446,10 @@ async fn accept_tcp_punch(local: SocketAddr, peer: Option<SocketAddr>) -> Result
                 return std::future::pending::<Result<Wire>>().await;
             }
             match Wire::new(peer_addr, Some(local), left.min(800)).await {
-                Ok(w) => return Ok(w),
+                Ok(w) => {
+                    route_trace!("tcp: outbound punch connected");
+                    return Ok(w);
+                }
                 Err(_) => tokio::time::sleep(Duration::from_millis(120)).await,
             }
         }
@@ -456,6 +523,14 @@ async fn incoming_primary(c: &Config, event: R, v6: bytes::Bytes) -> Result<Wire
         R::PunchHole(p) => {
             let target = udp_v4(&p);
             let raw = address(&p.socket_addr)?;
+            route_trace!(
+                "incoming: peer={} udp4={} explicit4={} peer6={} local6={}",
+                family(raw),
+                target.is_some(),
+                !p.socket_addr_v4.is_empty(),
+                !p.socket_addr_v6.is_empty(),
+                !v6.is_empty()
+            );
             let udp = if let Some(addr) = target {
                 if let Ok(server) = endpoint(&c.server, true).await {
                     new_direct_udp_for_unverified(&server.to_string())
@@ -510,7 +585,15 @@ async fn incoming_primary(c: &Config, event: R, v6: bytes::Bytes) -> Result<Wire
                 }
             };
             // Open the NAT mapping before hbbs signals the controller.
-            let _probe = Wire::new(addr, Some(s.local_addr()), 35).await;
+            let probe = Wire::new(addr, Some(s.local_addr()), 35).await;
+            route_trace!("tcp: preflight connected={}", probe.is_ok());
+            if let Ok(wire) = probe {
+                // A successful simultaneous open already owns the tuple. Closing
+                // it and reopening can leave the other side with a dead stream.
+                let mut s = s;
+                s.send(&reply).await?;
+                return Ok(wire);
+            }
             (s, reply, Some(addr))
         }
         R::FetchLocalAddr(f) => {
@@ -625,6 +708,24 @@ mod tests {
                 addr.is_ipv4().then_some(SocketAddr::new(addr.ip(), 53001))
             );
         }
+    }
+    #[tokio::test]
+    async fn late_quic_listener_uses_same_udp_mapping() {
+        let host = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let client = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let local = client.local_addr().unwrap();
+        let peer = host.local_addr().unwrap();
+        let server = async {
+            tokio::time::sleep(Duration::from_millis(510)).await;
+            accept_quic(host, local).await
+        };
+        let (server, client) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, direct(peer, local, false, Some(client)))
+        })
+        .await
+        .unwrap();
+        server.unwrap();
+        assert_eq!(client.unwrap().1, "quic");
     }
     #[tokio::test]
     async fn v6_local_quic() {
