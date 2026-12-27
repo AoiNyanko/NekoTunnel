@@ -55,6 +55,8 @@ electron ./bridge/desktop.cjs
 
 ## dsh-Go 原生窗口
 
+dsh-Go 在主机设置和侧栏的「网络详情」显示 NekoTunnel 和当前连接已协商的路径。断开或路径未知时显示未确认，不会沿用上一次的路径。P2P 是界面分类，需要区分 QUIC、QUIC6 和 TCP 打洞时请使用实际连接记录。
+
 检出 [dsh-Go 的 neko-tunnel 分支](https://github.com/AoiNyanko/dsh-Go/tree/neko-tunnel)，将仓库放到 NekoTunnel 同级的 `external/dsh-Go`。后文列出了验证过的提交。FFI 和主机切换已在该分支内维护。以下构建命令从 NekoTunnel 根目录执行。
 
 ```powershell
@@ -182,7 +184,7 @@ export async function fetchArtifact({config,peer,password,signal}) {
 | 运行时依赖 | [rustdesk-neko · f247dfabe](https://github.com/AoiNyanko/rustdesk-neko/tree/f247dfabe1e7ed7e74d7a7ebb0a19ae51ba1c790) 与 [hbb_common-neko · 954e0b5](https://github.com/AoiNyanko/hbb_common-neko/tree/954e0b5145049c9ce2fe87fa4941d3291b2f0888) |
 | 实验服务器 | [rustdesk-server-neko · adf561d](https://github.com/AoiNyanko/rustdesk-server-neko/tree/adf561d72fd95f088813e0b2cf9a6a962cf4df02) 与 [hbb_common-neko · bc18be5](https://github.com/AoiNyanko/hbb_common-neko/tree/bc18be5027f970723b7661c22239b3b385d3a0c0) |
 | Harness Desktop 与 Web | [deepseek-harness · e7889743e9](https://github.com/AoiNyanko/deepseek-harness/tree/e7889743e928320a40df7020761313fa12a55f7e) |
-| Windows 与 Android 客户端 | [dsh-Go · 782ce551d](https://github.com/AoiNyanko/dsh-Go/tree/782ce551dab6d201c1648ed617dc8584165721a2) |
+| Windows 与 Android 客户端 | [dsh-Go · e43e02bb3](https://github.com/AoiNyanko/dsh-Go/tree/e43e02bb3de50cf5d79f2ffe796bc21a14a7e9d7) |
 | 设计参考，无运行时依赖 | [ds-harness-remote · d80fe26](https://github.com/liguobao/ds-harness-remote/tree/d80fe263a5d577c746f0ca0f748935de02fa3439) |
 
 上游代码和构建要求以各自仓库对应提交为准。

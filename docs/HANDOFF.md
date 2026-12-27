@@ -1,14 +1,14 @@
 # NekoDesk 源码交接 · preview.3
 
-**2026-12-27**　当前交付物是三处配套源码。先查[计划与验收条件](PLAN.md)，首次安装见[试用指南](QUICKSTART.md)，早期网络基准和旧版本实验保存在[历史记录](HISTORY.md)。
+**2026-12-28**　已整理三处配套源码和本地试用构建。先查[计划与验收条件](PLAN.md)，首次安装见[试用指南](QUICKSTART.md)，早期网络基准和旧版本实验保存在[历史记录](HISTORY.md)。
 
 ## 取回匹配的源码
 
-| 仓库 | 分支 | 本轮基准 |
+| 仓库 | 分支 | 本轮构建依据 |
 | --- | --- | --- |
-| [NekoTunnel](https://github.com/AoiNyanko/NekoTunnel/tree/main) | `main` | [aab1be3](https://github.com/AoiNyanko/NekoTunnel/tree/aab1be301f52bd6e4235658fa8fa21d2f5ece1e5) 包含完整运行时代码和便携版脚本。本页随文档提交更新 |
-| [dsh-Go](https://github.com/AoiNyanko/dsh-Go/tree/neko-tunnel) | `neko-tunnel` | [782ce551d](https://github.com/AoiNyanko/dsh-Go/tree/782ce551dab6d201c1648ed617dc8584165721a2) |
-| [deepseek-harness](https://github.com/AoiNyanko/deepseek-harness/tree/neko-tunnel) | `neko-tunnel` | [e7889743e9](https://github.com/AoiNyanko/deepseek-harness/tree/e7889743e928320a40df7020761313fa12a55f7e) |
+| NekoTunnel | `main` | [109b8d6](https://github.com/AoiNyanko/NekoTunnel/tree/109b8d6138b59fdb98664cbd531a205d707972a2)，后续仅更新文档 |
+| dsh-Go | `neko-tunnel` | [e43e02bb3](https://github.com/AoiNyanko/dsh-Go/tree/e43e02bb3de50cf5d79f2ffe796bc21a14a7e9d7) |
+| deepseek-harness | `neko-tunnel` | [e7889743e9](https://github.com/AoiNyanko/deepseek-harness/tree/e7889743e928320a40df7020761313fa12a55f7e)，复用已打包的 Desktop 应用，核对相应启动脚本 |
 
 配套代码均在 Git 分支上。已有旧版 dsh-Go 时先查看工作区和远端，避免重复叠加同一变更。Harness Web 使用的 `bridge/cordis.patch.yml` 是运行时插件配置，启动和打包都要保留。除这三处源码外，构建还需要[固定版本的 RustDesk Neko 及子模块](../README.md#构建)。
 
@@ -44,14 +44,20 @@ Linux 下沿用相同的 Cargo 命令。Node 测试命令为 `NEKO_RUNTIME="$PWD
 
 ## 本轮证据及局限
 
-| 检查 | 已验证内容 |
-| --- | --- |
-| NekoTunnel | Windows 24 项、Debian 26 项 Rust 单元测试通过。两端各 2 项回环集成、24 项 Node 测试通过。Windows 原生 DLL 和 Linux 共享库均验证过连接、取消和权限拒绝 |
-| 审批与传输 | 真实中继双向等待 41 秒后同一申请可获批，过期后迟到的批准失败。已验证取消、重复决定、撤销代批和单设备断开。八路并发、半关闭与文件断点续传通过。实际网络直连限制见[网络记录](NETWORK.md) |
-| Harness | Desktop 相关 354 项测试通过。启动器折行修复在两端各通过 3 项针对性测试。Windows 协议检查 1502 项通过。双向图形联调覆盖窗口隔离、同一设备聚焦、已存在会话和终端，Debian 使用 Xvfb |
-| dsh-Go | Windows 及 Android x86_64 测试版验证过会话读取、主机快切、取消和草稿隔离。Android 最近一次主机保活改动后的两 ABI 验收仍在计划内 |
+**本地试用包，2026-12-28。** 桌面程序未做发行签名。Android 使用独立调试签名，应用 ID 为 `io.github.ccch1mneyyy.dsh_app.test`。本轮没有使用个人账号提交模型任务。
 
-这些结果来自开发期间的分阶段构建。最新源码尚待成套打包并复测。模型相关场景使用隔离工作区与固定响应。实际用户账号登录、付费模型请求、ARM64 真机和公网持续直连均未作为通过项。
+| 检查 | 证据 |
+| --- | --- |
+| Windows 核心 | Rust 单元 24/24、Node 24/24。首次回环套件的 CLI 用例在 TCP 认证后触发外层超时，单独重跑三次通过，完整复跑 2/2。未认定首次超时的原因 |
+| Debian 与网络 | Node 24/24。真实网络两方向共 320 次并发会话读取，分 10 轮完成。DLL 和 SO 在真实连接上完成回显、未获授权的代批拒绝和取消。受控丢包及强制直连失败详见[网络记录](NETWORK.md) |
+| 审批与文件 | 中继等待 41 秒后批准并回显成功，60 秒过期后不能批准。按连接授权后可处理申请，重复决定只成功一次，取消与撤销生效。64 MiB 文件断开后复用 3 MiB，下载剩余 61 MiB，再回传并核对三份摘要 |
+| Windows UI | 启动器首次配置、只读下载、两次空闲重载和关闭通过。两套隔离的原生 Desktop 实例核对重复打开只聚焦一个窗口、远端无本机接口、终端有输入确认及计算输出。机主断开后窗口关闭，8 秒内未自动重连 |
+| dsh-Go | 42 项定向 Flutter 测试通过，4 个 Dart 文件分析无问题。打包 Windows 应用连接 Harness，并通过配套 DLL 读取固定历史和终端。网络详情显示 NekoTunnel 和实际可确定的路径 |
+| Android | x64 构建号 `12280201`，ARM64 构建号 `12280202`。均核对 JNI 导出、16 KiB 对齐、运行时和签名。Android 15 x86_64 模拟器升级后验证本机启动、远程 Web 手动同意、历史、草稿、P2P 标签和终端。ARM64 未用真机验证 |
+
+**验收边界。** 前次开发构建做过 Windows 与 Debian 双向原生窗口联调，Debian 使用 Xvfb。新包的两端启动及双向 Web 已复验。中途运维连接中断，未完成新包的跨机 Desktop 双向复测和远端停机确认。最终 x64 的 Desktop 切换拒绝与批准也需补测。不能用同机或前一次构建的结果替代这些项目。
+
+前次阶段记录另包括 Debian Rust 单元 26/26、回环集成 2/2、Harness Desktop 相关 354 项、两端启动器各 3 项和 Windows 协议检查 1502 项。上述历史计数不计入本轮复跑。
 
 ## 安全停用与回退
 
