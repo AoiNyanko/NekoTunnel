@@ -1,4 +1,5 @@
-const {existsSync,mkdirSync,readFileSync}=require('node:fs')
+const {existsSync,mkdirSync,readFileSync,writeFileSync,renameSync,rmSync}=require('node:fs')
+const {createHash,randomUUID}=require('node:crypto')
 const {dirname,join}=require('node:path')
 const {execFileSync}=require('node:child_process')
 
@@ -45,11 +46,36 @@ function profile({config,bin,safeStorage}){
       if(data.controller===controller&&/^\d{6,20}$/.test(data.peer)&&data.password)return data
     }catch{/* A copied or expired Windows profile still supports manual login. */}
   }
+  // Favorites are opt-in device IDs, separated by controller and server.
+  // Never store credentials, live session handles or paths from the renderer.
+  function favorites(identity,change){
+    const scope=createHash('sha256').update(identity.public).update(exportServer()).digest('hex')
+    const dir=join(dirname(config),'devices')
+    const file=join(dir,scope+'.json')
+    const valid=id=>typeof id==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(id)
+    const saved=existsSync(file)?JSON.parse(readFileSync(file,'utf8')):[]
+    if(!Array.isArray(saved)||saved.length>100||!saved.every(valid))throw Error('请检查本机收藏列表。')
+    if(change===undefined)return saved
+    const {peer,save}=change
+    if(!valid(peer)||typeof save!=='boolean')throw Error('请检查设备 ID。')
+    const ids=saved.filter(id=>id!==peer)
+    if(save)ids.unshift(peer)
+    if(ids.length>100)throw Error('最多收藏 100 个设备。')
+    mkdirSync(dir,{recursive:true,mode:0o700})
+    const temp=file+'.'+randomUUID()
+    try{
+      writeFileSync(temp,JSON.stringify(ids),{mode:0o600,flag:'wx'})
+      renameSync(temp,file)
+    }finally{rmSync(temp,{force:true})}
+    return ids
+  }
   function info(){
     if(!existsSync(config))return {setup:true}
     try{
       const identity=run('info')
-      return {...identity,sample:sample(identity.public)?.peer}
+      let devices=[]
+      try{devices=favorites(identity)}catch{/* A damaged favorites file must not prevent login. */}
+      return {...identity,devices,sample:sample(identity.public)?.peer}
     }catch{throw Error('无法读取控制端身份，请检查配置和运行时。')}
   }
   function passwordFor(peer){
@@ -61,6 +87,6 @@ function profile({config,bin,safeStorage}){
     try{return execFileSync(bin,['-c',config,'export-server'],{encoding:'utf8',windowsHide:true,timeout:5000,stdio:['ignore','pipe','pipe']}).trim()}
     catch{throw Error('无法导出，请检查运行时版本和服务器配置。')}
   }
-  return {info,initialize,passwordFor,exportServer}
+  return {info,initialize,passwordFor,exportServer,saveDevice:change=>favorites(run('info'),change)}
 }
 module.exports={profile,decodeServer}

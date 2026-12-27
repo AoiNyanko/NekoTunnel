@@ -1,13 +1,42 @@
 const {app,BrowserWindow,ipcMain,dialog,safeStorage}=require('electron')
 const {spawn}=require('node:child_process')
-const {existsSync,mkdirSync}=require('node:fs')
+const {existsSync,mkdirSync,realpathSync}=require('node:fs')
 const {join,resolve,basename,dirname}=require('node:path')
 const {once}=require('node:events')
 const {harnessWindow}=require('./window.cjs')
 const config=resolve(process.env.NEKO_CONFIG??join(process.env.LOCALAPPDATA??app.getPath('userData'),'NekoTunnel','client.json'))
 const go=process.env.NEKO_GO??join(__dirname,'..','dsh-go','dsh_go.exe')
 let launcher
-let pending,profile
+let pending,profile,owner,shareRoot
+const harnessHost=!!process.env.NEKO_HOST_CONFIG
+async function sharedDirectory(){
+  const selection=await dialog.showOpenDialog(launcher,{title:'选择专用的只读共享目录',properties:['openDirectory']})
+  if(selection.canceled)return
+  const path=realpathSync(selection.filePaths[0])
+  const forbidden=[app.getPath('home'),app.getPath('userData'),dirname(config),join(dirname(config),'file-host')]
+  if(path===dirname(path)||forbidden.some(dir=>existsSync(dir)&&realpathSync(dir)===path))
+    throw Error('请选择单独的文件夹，不能共享主目录、磁盘根目录或身份目录。')
+  const choice=await dialog.showMessageBox(launcher,{type:'question',buttons:['取消','开始共享'],defaultId:0,cancelId:0,
+    message:'允许通过认证的设备下载此目录内的文件？',detail:path+'\n请确认目录中没有凭据或私人文件。子目录与上传均不开放。'})
+  if(choice.response===1)return shareRoot=path
+}
+async function manage({cmd,id,connection}){
+  if(typeof cmd!=='string')throw Error('无效操作')
+  if(connection!==undefined){
+    const item=sessions.get(connection)
+    if(!item)throw Error('连接已断开')
+    const {requests}=await import('../sdk.mjs')
+    return requests(item.session,cmd,id)
+  }
+  if(cmd==='start'&&harnessHost){
+    const choice=await dialog.showMessageBox(launcher,{type:'warning',buttons:['取消','共享此实例'],defaultId:0,cancelId:0,
+      message:'共享已配置的 Harness 主机？',detail:'获准的设备可以完整控制此 Harness，包括执行命令、修改文件和回答工具审批。请仅向可信设备授权。'})
+    if(choice.response!==1)return owner('status')
+  }
+  const result=await owner(cmd,id)
+  if(result.sharing===false)shareRoot=undefined
+  return result.sharing&&shareRoot?{...result,root:shareRoot}:result
+}
 const sessions=new Map()
 let sequence=0
 function refresh(){
@@ -38,6 +67,7 @@ async function sendFile({peer,password,otp,route,direction,name},signal){
     signal.throwIfAborted()
     const path=get?choice.filePath:choice.filePaths[0]
     if(!name)name=nameOf(basename(path))
+    if(password==='')status('等待机主手动同意…')
     link=await managed({config,peer,password,otp:otp||undefined,route,signal,
       onState:state=>{
         if(state==='offline')status('连接中断，正在重新认证…')
@@ -72,7 +102,7 @@ async function launch(data,signal){
     item.state=how.toUpperCase()+' · E2EE'
     refresh()
   }
-  status('正在连接 '+peer+' …')
+  status(password===''?'等待机主手动同意…':'正在连接 '+peer+' …')
   const session=await managed({config,peer,password,otp:otp||undefined,route,signal,
     onStatus:line=>{if(line.startsWith('authenticated'))how=line.split('path=')[1].split(' ')[0]},
     onState:state=>{
@@ -135,12 +165,15 @@ if(app.isPackaged&&!app.requestSingleInstanceLock())app.quit()
 else app.whenReady().then(async()=>{
   const {runtimePath}=await import('../sdk.mjs')
   profile=require('./profile.cjs').profile({config,bin:runtimePath(),safeStorage})
-  launcher=new BrowserWindow({width:542,height:754,minWidth:496,minHeight:534,autoHideMenuBar:true,
+  const {fileOwner,localAdmin}=await import('./desktop.mjs')
+  owner=harnessHost?localAdmin:fileOwner(join(dirname(config),'file-host'),
+    ()=>require('./profile.cjs').decodeServer(profile.exportServer()),sharedDirectory)
+  launcher=new BrowserWindow({width:562,height:806,minWidth:496,minHeight:534,autoHideMenuBar:true,
     backgroundColor:'#f5f6f9',webPreferences:{preload:join(__dirname,'preload.cjs'),
     nodeIntegration:false,contextIsolation:true,sandbox:true,devTools:false}})
   launcher.webContents.setWindowOpenHandler(()=>({action:'deny'}))
   launcher.webContents.on('will-navigate',e=>e.preventDefault())
-  const info=()=>({...profile.info(),hasGo:existsSync(go),version:app.getVersion()})
+  const info=()=>({...profile.info(),hasGo:existsSync(go),harnessHost,version:app.getVersion()})
   handle('info',()=>{refresh();return info()})
   handle('parseServer',raw=>{
     try{return require('./profile.cjs').decodeServer(raw)}
@@ -148,7 +181,9 @@ else app.whenReady().then(async()=>{
   })
   handle('exportServer',()=>profile.exportServer())
   handle('init',data=>{profile.initialize(data);return info()})
+  handle('saveDevice',change=>profile.saveDevice(change))
   handle('connect',connect)
+  handle('manage',manage)
   handle('disconnect',id=>sessions.get(id)?.session.close())
   handle('cancel',()=>pending?.abort())
   launcher.on('closed',()=>app.quit())
@@ -162,6 +197,7 @@ app.on('second-instance',()=>{
 })
 app.on('before-quit',()=>{
   pending?.abort()
+  owner?.shutdown()
   for(const {session,child} of sessions.values()){
     if(child?.exitCode===null&&!child.killed)child.kill()
     void session.close()

@@ -6,6 +6,7 @@
 <link rel="stylesheet" href="ui.css">
 <header><svg width="34" height="34" viewBox="0 0 36 36" fill="none"><rect width="36" height="36" rx="10" fill="#1951cf"/><path d="M9 24V10l18 16V12M6 16l3-6 6 3M21 23l6 3 3-6" stroke="white" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><b>NekoTunnel</b><span id="device">本机身份</span></header>
 <main>
+<nav aria-label="工作模式" hidden><button id="outgoing" type="button" aria-pressed="true">远程连接</button><button id="incoming" type="button" aria-pressed="false">共享本机</button></nav>
 <h1>连接远程工作区</h1>
 <p>认证后，在独立窗口中使用远端的项目、会话和终端。</p>
 <form id="connect" autocomplete="off">
@@ -14,9 +15,12 @@
 <label>方向<select name="direction"><option value="get">下载到本机</option><option value="put">上传到远端</option></select></label>
 <label>远端文件名<input name="name" maxlength="200" placeholder="共享目录内的文件名"></label>
 </div>
-<label>远端设备 ID<input name="peer" placeholder="输入无头节点的 RustDesk ID" required maxlength="64" pattern="[A-Za-z0-9_\-]+"></label>
+<div class="row" id="peerRow">
+<label>远端设备 ID<input name="peer" list="savedPeers" placeholder="输入 ID 或选择收藏的设备" required maxlength="64" pattern="[A-Za-z0-9_\-]+"></label>
+<datalist id="savedPeers"></datalist><button id="favorite" type="button" class="quiet" disabled>收藏</button>
+</div>
 <label id="sample" hidden><input name="sample" type="checkbox" value="yes">使用本机保护的样例凭据 <span>/work</span></label>
-<label id="password">访问密码<input type="password" name="password" required placeholder="本次输入不会保存" autocomplete="off"></label>
+<label id="password">访问密码<input type="password" name="password" placeholder="临时或固定密码，留空请求机主同意" autocomplete="off"></label>
 <div class="row"><label>动态验证码<input name="otp" placeholder="按需填写" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"></label>
 <label>连接路径<select name="route"><option value="auto">自动选择</option><option value="direct">仅直连</option><option value="relay">仅中继</option><option value="tcp">TCP 直连</option></select></label></div>
 <div class="row"><button type="submit" disabled>连接工作区　→</button><button id="stop" type="button" hidden>停止</button></div>
@@ -29,9 +33,22 @@
 <label>服务器公钥<input name="key" required placeholder="填写 hbbs 的 id_ed25519.pub 内容" maxlength="64"></label>
 <button type="submit">创建本机身份</button>
 </form>
+<section id="owner" hidden>
+  <div class="card">
+    <div class="row"><div><small>共享设备 ID</small><strong id="hostId">首次共享后生成</strong></div><button id="toggleHost" type="button" disabled>开始共享</button></div>
+    <div class="row" id="temporary" hidden><div><small>临时密码</small><strong id="secret"></strong></div><button type="button" class="quiet" id="refreshPassword">刷新密码</button></div>
+    <small id="sharedPath"></small>
+  </div>
+  <h2>待审批</h2><div id="requests"></div>
+  <h2>已连接的设备</h2><div id="clients"></div>
+</section>
 <progress hidden max="1"></progress>
 <output role="status" id="status"></output>
 <section id="sessions" aria-label="活动连接" hidden></section>
+<section id="delegated" hidden>
+<div class="row"><h2 id="remoteTitle">代批接入</h2><button class="quiet" type="button" id="dismiss">收起</button></div>
+<div id="inbox"></div>
+</section>
 </main>
 <footer><span id="note">关闭启动器将断开所有连接</span><button type="button" id="share" disabled>复制服务器配置</button><button type="button" id="copy" disabled>复制本机公钥</button></footer>
 <script src="ui.js"></script></html>
