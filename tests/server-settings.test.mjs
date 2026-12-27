@@ -2,7 +2,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs'
+import {fileURLToPath} from 'node:url'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {randomBytes} from 'node:crypto'
@@ -50,4 +51,30 @@ test('local CLI import preserves identity and policy, deny overrides wildcard',{
   const p=profileModule.profile({config:join(dir,'client.json'),bin})
   p.initialize(profileModule.decodeServer(qr))
   assert.equal(p.exportServer(),qr.slice(7))
+})
+
+test('provision through a directory link and retain both identities on a second run',
+  {skip:!process.env.NEKO_RUNTIME},t=>{
+  const dir=mkdtempSync(join(tmpdir(),'nt-link-'))
+  const alias=join(dir,'link')
+  let linked=false
+  t.after(()=>{
+    if(linked)unlinkSync(alias)
+    rmSync(dir,{recursive:true,force:true})
+  })
+  symlinkSync(fileURLToPath(new URL('..',import.meta.url)),alias,process.platform==='win32'?'junction':'dir')
+  linked=true
+  const state=join(dir,'state'),server=join(dir,'server.txt')
+  writeFileSync(server,qr)
+  const run=()=>JSON.parse(execFileSync(process.execPath,[join(alias,'bridge','desktop.mjs'),state,server],
+    {encoding:'utf8',windowsHide:true}))
+  const info=run()
+  const identities=()=>[info.client,info.host].map(path=>readFileSync(path))
+  const before=identities()
+  const [client,host]=before.map(bytes=>JSON.parse(bytes))
+  assert.notEqual(client.id,host.id)
+  assert.equal(info.id,host.id)
+  assert.deepEqual(host.grants['*'],['harness'])
+  assert.deepEqual(run(),info)
+  assert.ok(before.every((bytes,i)=>bytes.equals(identities()[i])))
 })

@@ -5,6 +5,8 @@ import http from 'node:http'
 import {randomBytes} from 'node:crypto'
 import {once} from 'node:events'
 import {registerScoped} from '../sdk.mjs'
+import {readFile,realpath} from 'node:fs/promises'
+import {extname,resolve,sep} from 'node:path'
 
 function forward({request:req, response:res, socket, head},target){
   const fail=(error)=>{if(process.env.NEKO_DEBUG)console.warn('proxy failed',error?.code??error?.message??'denied');if(socket) socket.destroy();else if(res.headersSent)res.destroy();else res.writeHead(502).end()}
@@ -13,6 +15,7 @@ function forward({request:req, response:res, socket, head},target){
   if(target.cookie) {
     const u=new URL('http://localhost'+req.url)
     if(u.searchParams.has('token')||u.pathname==='/api/connect')return fail()
+    if(target.staticPage&&!socket&&target.staticPage(req,res,u,fail))return
   }
   const headers={...req.headers,host:target.host}
   // Harness validates the OAuth callback against the window's original loopback
@@ -21,7 +24,7 @@ function forward({request:req, response:res, socket, head},target){
     headers.host=req.headers.host
   }
   for(const k of Object.keys(headers)){
-    if(['cookie','authorization','proxy-authorization','forwarded','proxy-connection','referer','connection','upgrade'].includes(k)||k.startsWith('x-forwarded-'))delete headers[k]
+    if(['cookie','authorization','proxy-authorization','forwarded','proxy-connection','referer','connection','upgrade','sec-fetch-site','x-neko-session'].includes(k)||k.startsWith('x-forwarded-'))delete headers[k]
   }
   if(target.cookie)headers.cookie=target.cookie
   if(headers.origin)headers.origin='http://'+target.host
@@ -83,15 +86,76 @@ async function owner(launchUrl){
   return {service,agent}
 }
 
-// One official browser login per authenticated runtime session. HTTP requests
-// and WebSockets in one window share it; a new login receives a different Peer.
-export async function registerHarness({ipc,launchUrl}){
+// Desktop ships the Web dist in the shell, without a static Host fallback.
+// Only this fixed set of asset paths is allowed. APIs and plugin modules still
+// pass through the authenticated Host as the same Peer that rendered the index.
+function desktopAssets(root,ctx,peer){
+  const types={'.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.json':'application/json',
+    '.woff2':'font/woff2','.png':'image/png','.ico':'image/x-icon','.webmanifest':'application/manifest+json',
+    '.wasm':'application/wasm','.webp':'image/webp','.html':'text/html; charset=utf-8'}
+  const base=realpath(root)
+  return (req,res,url,fail)=>{
+    const index=['/','/index.html'].includes(url.pathname)
+    if(!index&&!/^\/(?:assets\/|favicon[\w.-]*$|icon-[\w.-]+$|apple-touch-icon\.png$|manifest\.webmanifest$)/.test(url.pathname))return false
+    if(!['GET','HEAD'].includes(req.method)){res.writeHead(405).end();return true}
+    ;(async()=>{
+      const dir=await base
+      const file=await realpath(resolve(dir,index?'index.html':'.'+decodeURIComponent(url.pathname)))
+      if(!file.startsWith(dir+sep))throw Error('invalid asset')
+      const content=await readFile(file)
+      if(peer.signal.aborted)throw Error('peer closed')
+      const body=index?ctx.webServer.renderIndex(content.toString('utf8'),peer):content
+      res.writeHead(200,{'content-type':types[extname(file)]??'application/octet-stream','cache-control':index?'no-store':'no-cache'})
+      res.end(req.method==='HEAD'?undefined:body)
+    })().catch(e=>{if(e.code==='ENOENT')res.writeHead(404).end();else fail(e)})
+    return true
+  }
+}
+
+// Use a separate ephemeral credential for each authenticated tunnel session.
+// It exists only on the Host loopback hop. Never forward a Desktop owner cookie.
+export function peerProvider(ctx,{webRoot}={}){
+  const peers=new Map()
+  const unregister=ctx.connection.authentication.register({
+    authenticate({headers}){
+      const cookie=typeof headers.get==='function'?headers.get('cookie'):headers.cookie
+      return typeof cookie==='string'?peers.get(cookie):undefined
+    }
+  })
+  return {
+    async create(){
+      const url=new URL(ctx.webServer.getOrigin())
+      if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||!url.port)throw Error('expected a loopback Harness Host')
+      if(webRoot)await realpath(webRoot)
+      const peer=ctx.connection.createPeer({principal:{kind:'owner'}})
+      const cookie='neko-session='+randomBytes(32).toString('hex')
+      peers.set(cookie,peer)
+      const agent=new http.Agent({keepAlive:true,maxSockets:64})
+      const target={host:url.host,port:url.port,cookie,agent,staticPage:webRoot?desktopAssets(webRoot,ctx,peer):undefined}
+      const service=handlers(x=>forward(x,target))
+      return {service,async close(){
+        peers.delete(cookie)
+        agent.destroy()
+        await peer.dispose()
+      }}
+    },
+    async close(){await unregister()}
+  }
+}
+
+export async function registerHarness({ipc,launchUrl,provider}){
   const clients=new Map()
+  async function dispose(entry){
+    clearTimeout(entry.idle)
+    const client=await entry.ready.catch(()=>null)
+    if(client?.close)await client.close()
+    else client?.agent.destroy()
+  }
   const registration=await registerScoped(ipc,async(socket,{sessionId,publicKey})=>{
     let entry=clients.get(sessionId)
     if(!entry){
       if(clients.size>=64)throw Error('too many Harness sessions')
-      entry={key:publicKey,ready:owner(launchUrl),count:0}
+      entry={key:publicKey,ready:provider?provider.create():owner(launchUrl),count:0}
       clients.set(sessionId,entry)
     }
     if(entry.key!==publicKey)throw Error('session mismatch')
@@ -101,7 +165,7 @@ export async function registerHarness({ipc,launchUrl}){
       if(--entry.count!==0)return
       entry.idle=setTimeout(()=>{
         clients.delete(sessionId)
-        entry.ready.then(c=>c.agent.destroy(),()=>{})
+        void dispose(entry).catch(()=>{})
       },15000)
       entry.idle.unref()
     })
@@ -112,16 +176,16 @@ export async function registerHarness({ipc,launchUrl}){
   })
   return {close:async()=>{
     await registration.close()
-    for(const entry of clients.values()){
-      clearTimeout(entry.idle)
-      await entry.ready.then(c=>c.agent.destroy(),()=>{})
-    }
+    await Promise.all([...clients.values()].map(dispose))
     clients.clear()
   }}
 }
 
 export async function harnessClient({session,service='harness',onUpgrade}){
-  const agent=new http.Agent({keepAlive:true,maxSockets:48})
+  // A Windows pipe cannot propagate the remote HTTP FIN as a half-close.
+  // Retire free sockets before the Host HTTP server's 5s idle timeout. An
+  // active request or upgraded WebSocket must never be replayed on a new pipe.
+  const agent=new http.Agent({keepAlive:true,maxSockets:48,timeout:3000})
   agent.createConnection=(_,cb)=>{session.open(service).then(s=>{cb(null,s);s.resume()},cb)}
   const secret=randomBytes(32).toString('hex')
   const name='dsh-auth-neko-'+randomBytes(10).toString('hex')

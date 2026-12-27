@@ -3,7 +3,8 @@
 // zero-length EOF in each direction. A disconnect without EOF is an error.
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
-import {isAbsolute,resolve} from 'node:path'
+import {isAbsolute} from 'node:path'
+import {existsSync,realpathSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {register,openStream} from '../sdk.mjs'
 
@@ -97,6 +98,6 @@ async function main([mode,ipc,target,...args]){
     finally{socket.destroy();process.stdin.destroy()}
   }else throw Error('serve IPC ABSOLUTE_EXECUTABLE [ARGS...] | attach CLIENT_IPC SERVICE')
 }
-if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+if(import.meta.main??(process.argv[1]&&existsSync(process.argv[1])&&realpathSync(process.argv[1])===fileURLToPath(import.meta.url))){
   main(process.argv.slice(2)).catch(e=>{console.error(e.message);process.exitCode=1})
 }
