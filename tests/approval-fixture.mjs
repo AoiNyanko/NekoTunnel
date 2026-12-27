@@ -14,7 +14,7 @@ const {startMockLlmServer}=await import(pathToFileURL(join(checkout,'packages/te
 const key='sk-'+randomBytes(20).toString('hex')
 const opt={host:'127.0.0.1',apiKey:key,repeatLast:true}
 const tool=await startMockLlmServer({...opt,sequence:['tool_call_success'],toolName:'bash',
-  toolArguments:JSON.stringify({description:'NekoTunnel test marker',command:"printf 'neko-approval-ok\\n'",sandbox_permissions:'workspace-write',justification:'Verify the single approval for this disposable workspace.'})})
+  toolArguments:JSON.stringify({description:'NekoTunnel test marker',command:"printf 'executed\\n' >> /work/approval.log && printf 'neko-approval-ok\\n'",sandbox_permissions:'workspace-write',justification:'Verify the single approval for this disposable workspace.'})})
 const normal=await startMockLlmServer({...opt,sequence:['slow_success'],successText:'NekoTunnel test finished.',chunkSize:2,chunkDelayMs:35})
 const slow=await startMockLlmServer({...opt,sequence:['slow_success'],successText:'NekoTunnel cancellable fixture. '.repeat(400),chunkSize:3,chunkDelayMs:160})
 const server=createServer(async(req,res)=>{

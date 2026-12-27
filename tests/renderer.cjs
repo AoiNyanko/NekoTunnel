@@ -35,6 +35,34 @@ app.whenReady().then(async()=>{
     await wait(800)
   }
   if(mode==='workspaces')await click('选择工作区')
+  if(mode==='verify-square'){
+    const opened=await run(()=>{
+      const matches=[...document.querySelectorAll('span')].filter(el=>el.offsetWidth&&el.childElementCount===0
+        &&el.innerText.includes('math.js')&&el.innerText.includes('double'))
+      if(matches.length!==1)return false
+      matches[0].click()
+      return true
+    })
+    if(!opened)throw Error('Could not identify a unique sample conversation')
+    for(let i=0;i<24;i++){
+      const state=await run(()=>{
+        const text=document.body.innerText
+        return {
+          sample:text.includes('/work'),
+          first:text.split('\n').some(line=>line.trim()==='DOUBLE_OK'),
+          second:text.split('\n').some(line=>line.trim()==='SQUARE_OK'),
+          submitted:text.includes('node square.test.js'),
+        }
+      })
+      if(Object.values(state).every(Boolean)){
+        console.log('PASS Harness window read both turns and dsh-Go request')
+        app.exit(0)
+        return
+      }
+      if(i===23)throw Error('Expected both sample turns: '+JSON.stringify(state))
+      await wait(500)
+    }
+  }
   const prompt='仅在 /work 的样例项目中，修复 math.js 的 double，使其返回 x * 2，保持 square 原样。执行 node double.test.js 验证。不要访问其他目录或联网，不要提交。最后简短回答 DOUBLE_OK。'
   if(mode==='compose'||mode==='double'){
     if(process.env.NEKO_SANDBOX_TASK!=='double')throw Error('Set NEKO_SANDBOX_TASK=double only in the isolated sample')

@@ -5,7 +5,9 @@ import {constants as fs} from 'node:fs'
 import {open,link,unlink,realpath,stat,lstat} from 'node:fs/promises'
 import {createHash} from 'node:crypto'
 import {join,resolve} from 'node:path'
-import {register} from './sdk.mjs'
+import {register,runtimePath} from './sdk.mjs'
+import {execFile} from 'node:child_process'
+import {promisify} from 'node:util'
 
 const CHUNK=1024*1024
 const MAX_BLOCKS=262144
@@ -13,6 +15,10 @@ const noFollow=fs.O_NOFOLLOW??0
 const busy=new Set()
 const digest=b=>createHash('sha256').update(b).digest()
 function requireValue(ok,msg){if(!ok)throw Error(msg)}
+
+class Interrupted extends Error {
+  constructor(cause){super('transfer interrupted',{cause})}
+}
 
 function channel(s){
   const iter=s.iterator({destroyOnReturn:false})
@@ -23,8 +29,8 @@ function channel(s){
     const buf=Buffer.allocUnsafe(length)
     for(let at=0;at<length;){
       if(!pending.length){
-        const {done,value}=await iter.next()
-        if(done)throw Error('transfer interrupted')
+        const {done,value}=await iter.next().catch(e=>{throw new Interrupted(e)})
+        if(done)throw new Interrupted()
         pending=value
       }
       const n=Math.min(length-at,pending.length)
@@ -36,8 +42,8 @@ function channel(s){
   }
   async function send(bytes){
     if(!bytes.length)return
-    if(s.destroyed)throw Error('channel closed')
-    await new Promise((ok,fail)=>s.write(bytes,e=>e?fail(e):ok()))
+    if(s.destroyed)throw new Interrupted()
+    await new Promise((ok,fail)=>s.write(bytes,e=>e?fail(new Interrupted(e)):ok()))
   }
   async function header(obj){
     const body=Buffer.from(JSON.stringify(obj))
@@ -54,7 +60,7 @@ function channel(s){
   }
   return {read,send,header,next}
 }
-function nameOf(name){
+export function nameOf(name){
   requireValue(typeof name==='string' && name.length<=200 && !/^[. ]|[. ]$|[\x00-\x1f/\\:*?"<>|]/.test(name)
     && name.length>0 && !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name),'expected one public file name')
   return name
@@ -94,6 +100,7 @@ async function source(io,path,opts){
     const size=st.size
     requireValue(st.isFile()&&before.ino===st.ino&&size<=MAX_BLOCKS*CHUNK,'not a regular file or too large')
     const {sha256,hashes}=await hashFile(f,size)
+    opts.pin?.(sha256)
     await io.header({size,sha256})
     await io.send(hashes)
     const blocks=Math.ceil(size/CHUNK)
@@ -107,7 +114,7 @@ async function source(io,path,opts){
       requireValue(digest(chunk).equals(hashes.subarray(i*32,i*32+32)),'source changed')
       await io.send(chunk)
       sent+=chunk.length
-      opts.onProgress?.({size,transferred:sent})
+      opts.onProgress?.({size,transferred:sent,completed:Math.min(size,(i+1)*CHUNK)})
     }
     requireValue((await io.next()).verified===sha256,'missing final verification')
     return {sha256,size,transferred:sent,reused:size-sent}
@@ -117,10 +124,25 @@ async function source(io,path,opts){
 async function metadata(path){
   try{return await lstat(path)}catch(e){if(e.code!=='ENOENT')throw e}
 }
+async function publish(partial,key){
+  try{
+    await link(partial,key)
+  }catch(e){
+    if(process.platform!=='win32'||!['EPERM','ENOTSUP','ENOSYS'].includes(e.code))throw e
+    // Only a same-directory no-replace move is safe when links are unavailable.
+    const env={...process.env}
+    delete env.NEKO_PASSWORD
+    delete env.NEKO_OTP
+    await promisify(execFile)(runtimePath(),['publish-partial',partial,key],{windowsHide:true,env})
+    return
+  }
+  await unlink(partial)
+}
 async function sink(io,path,opts){
   const {sha256,size}=await io.next()
   requireValue(Number.isSafeInteger(size)&&size>=0&&size<=Math.min(opts.maxBytes??MAX_BLOCKS*CHUNK,MAX_BLOCKS*CHUNK)
     &&typeof sha256==='string'&&/^[0-9a-f]{64}$/.test(sha256),'invalid size or hash')
+  opts.pin?.(sha256)
   const blocks=Math.ceil(size/CHUNK)
   const hashes=await io.read(blocks*32)
   const key=resolve(path)
@@ -158,15 +180,15 @@ async function sink(io,path,opts){
       requireValue(matches(i,chunk),'chunk checksum mismatch')
       await writeBlock(f,i,chunk)
       received+=chunk.length
-      opts.onProgress?.({size,transferred:received})
+      opts.onProgress?.({size,transferred:received,completed:Math.min(size,(i+1)*CHUNK)})
     }
+    opts.signal?.throwIfAborted()
     await f.sync()
     requireValue((await f.stat()).size===size && (await hashFile(f,size)).sha256===sha256,'final checksum mismatch')
     await f.close()
     f=undefined
-    // Link is atomic and never replaces a pre-existing destination.
-    await link(partial,key)
-    await unlink(partial)
+    opts.signal?.throwIfAborted()
+    await publish(partial,key)
     await io.header({verified:sha256})
     return {sha256,size,transferred:received,reused:size-received}
   }finally{busy.delete(key);await f?.close()}
@@ -198,7 +220,7 @@ export async function registerFiles({ipc,root,allowUpload=false,maxBytes}){
     }finally{active--}
   })
 }
-async function copy(session,opts,op){
+async function attempt(session,opts,op){
   const name=nameOf(opts.name)
   const s=await session.open(opts.service??'files.v2')
   const io=channel(s)
@@ -214,6 +236,30 @@ async function copy(session,opts,op){
     return result
   }catch(e){s.destroy();throw e}
   finally{opts.signal?.removeEventListener('abort',stop)}
+}
+// Opt in only for this idempotent, digest-checked protocol. Never retry
+// an authorization failure, application error or a changed source file.
+async function copy(session,opts,op){
+  const retries=opts.resumeAttempts??0
+  requireValue(Number.isSafeInteger(retries)&&retries>=0,'invalid resumeAttempts')
+  if(retries)requireValue(typeof session.waitForReconnect==='function','resuming requires a managed session')
+  let digest
+  const pin=sha=>{
+    if(digest && digest!==sha)throw Error('source changed while reconnecting')
+    digest=sha
+  }
+  for(let n=0;;n++){
+    opts.signal?.throwIfAborted()
+    const generation=session.generation
+    try{return await attempt(session,{...opts,pin},op)}
+    catch(e){
+      opts.signal?.throwIfAborted()
+      if(!(e instanceof Interrupted)||n>=retries)throw e
+      const timeout=AbortSignal.timeout(45000)
+      const signal=opts.signal?AbortSignal.any([opts.signal,timeout]):timeout
+      await session.waitForReconnect(generation,signal)
+    }
+  }
 }
 export const download=(session,opts)=>copy(session,opts,'get')
 export const upload=(session,opts)=>copy(session,opts,'put')

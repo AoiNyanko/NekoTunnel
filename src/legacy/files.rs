@@ -209,6 +209,7 @@ struct Upload {
     request: rd::FileTransferReceiveRequest,
     index: usize,
     current: Option<Partial>,
+    web_next_block: Option<u32>,
 }
 pub struct Share {
     root: File,
@@ -383,6 +384,7 @@ impl Share {
                         request: r,
                         index,
                         current: None,
+                        web_next_block: None,
                     });
                     None
                 }
@@ -416,6 +418,23 @@ impl Share {
         let num = u.index as i32;
         let part = r.union?;
         let result = (|| -> Result<Option<rd::Message>> {
+            // WebClient sends the full destination, numbered blocks and Done.
+            // The classic flow uses a directory, Digest and an empty EOF block.
+            if u.current.is_none() && u.index == 0 && matches!(&part, Block(_) | Done(_)) {
+                let [f] = u.request.files.as_slice() else {
+                    bail!("expected a single file");
+                };
+                let path = relative(&u.request.path)?;
+                ensure!(
+                    u.request.file_num == 0
+                        && u.request.total_size == f.size
+                        && f.entry_type.enum_value().ok() == Some(rd::FileType::File)
+                        && path.file_name() == Some(std::ffi::OsStr::new(&f.name)),
+                    "inconsistent web upload"
+                );
+                u.current = Some(Partial::new(&self.root, &path, f.size)?);
+                u.web_next_block = Some(0);
+            }
             Ok(match part {
                 Digest(d) => {
                     ensure!(
@@ -439,6 +458,10 @@ impl Share {
                 }
                 Block(b) => {
                     ensure!(b.id == id && b.file_num == num, "unexpected block");
+                    if let Some(next) = &mut u.web_next_block {
+                        ensure!(!b.data.is_empty() && b.blk_id == *next, "invalid web block");
+                        *next = next.checked_add(1).context("too many blocks")?;
+                    }
                     let file = u.current.as_mut().context("missing upload digest")?;
                     if b.data.is_empty() {
                         file.finish()?;
@@ -460,6 +483,11 @@ impl Share {
                     None
                 }
                 Done(d) => {
+                    if u.web_next_block.is_some() {
+                        ensure!(d.id == id && d.file_num == 0, "unexpected completion");
+                        u.current.take().context("missing web upload")?.finish()?;
+                        u.index += 1;
+                    }
                     ensure!(
                         d.id == id && u.current.is_none() && u.index == u.request.files.len(),
                         "incomplete upload"

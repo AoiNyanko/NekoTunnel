@@ -1,50 +1,79 @@
 import {connect} from '../sdk.mjs'
+import {setTimeout as delay} from 'node:timers/promises'
 
-// Reopen only the transport. The original byte streams terminate; callers
-// decide how to query history or re-subscribe. Never replay a failed call.
+// A new transport never inherits byte streams or pending service opens.
+// Applications re-query state and re-subscribe after the connected event.
 export async function managed(options, dial=connect) {
-  const {onState=()=>{},retry=3, ...config}=options
-  let current, pending, stopped=false, generation=0, finish
+  const {onState=()=>{},retry=3,signal,...config}=options
+  signal?.throwIfAborted()
+  let current, stopped=false, generation=0, finish
   const done=new Promise(resolve=>{finish=resolve})
   const ac=new AbortController()
-  const close=async()=>{
-    if(stopped)return
+  const changes=new EventTarget()
+  function waitForReconnect(previous,signal){
+    return new Promise((resolve,reject)=>{
+      function changed(){
+        if(!stopped&&!signal?.aborted&&(!current||generation<=previous))return
+        changes.removeEventListener('change',changed)
+        signal?.removeEventListener('abort',changed)
+        if(signal?.aborted)reject(signal.reason)
+        else if(stopped)reject(Error('session closed'))
+        else resolve(generation)
+      }
+      changes.addEventListener('change',changed)
+      signal?.addEventListener('abort',changed,{once:true})
+      changed()
+    })
+  }
+  async function close(){
+    if(stopped)return done
     stopped=true
+    changes.dispatchEvent(new Event('change'))
+    signal?.removeEventListener('abort',close)
     ac.abort()
-    await current?.close()
     config.password=undefined
     config.otp=undefined
-    finish()
-    onState('closed',generation)
+    try{await current?.close()}
+    finally{finish();onState('closed',generation)}
+  }
+  async function disconnected(link){
+    if(stopped||current!==link)return
+    current=undefined
+    onState('offline',generation)
+    if(!config.otp){
+      for(let n=0;n<retry&&!stopped;n++){
+        try{
+          await delay(Math.min(8000,500*2**n),undefined,{signal:ac.signal})
+          if(stopped)return
+          await start()
+          return
+        }catch(e){
+          if(stopped)return
+          if(/refused|identity|signature|password|login|rate limit/i.test(e.message))break
+        }
+      }
+    }
+    await close()
   }
   async function start(){
     const link=await dial({...config,signal:ac.signal})
     if(stopped){await link.close();throw Error('closed')}
     current=link
     ++generation
+    changes.dispatchEvent(new Event('change'))
+    link.done.then(()=>disconnected(link),()=>disconnected(link))
     onState('connected',generation)
-    link.done.then(async()=>{
-      if(stopped||current!==link)return
-      current=undefined
-      onState('offline',generation)
-      if(config.otp||!retry){await close();return}
-      pending=(async()=>{
-        for(let n=0; n<retry&&!stopped; n++){
-          await new Promise(r=>setTimeout(r, Math.min(8000,500*2**n)))
-          if(stopped)break
-          try{return await start()}catch(e){
-            if(/refused|identity|signature|password|login|rate limit/i.test(e.message))break
-          }
-        }
-        await close()
-      })()
-    })
-    return link
   }
-  await start()
-  return {done,close,get generation(){return generation},async open(service){
-    const link=current??await pending
+  signal?.addEventListener('abort',close,{once:true})
+  try{await start()}catch(e){await close();throw e}
+  return {done,close,waitForReconnect,get generation(){return generation},async open(service){
+    const link=current
     if(!link||stopped)throw Error('session offline')
-    return link.open(service)
+    const stream=await link.open(service)
+    if(current!==link||stopped){
+      stream.destroy()
+      throw Error('session changed during service open')
+    }
+    return stream
   }}
 }

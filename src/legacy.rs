@@ -8,6 +8,8 @@ use std::sync::Arc;
 #[cfg(target_os = "linux")]
 mod files;
 #[cfg(target_os = "linux")]
+mod port_forward;
+#[cfg(target_os = "linux")]
 mod terminal;
 
 #[cfg(not(target_os = "linux"))]
@@ -20,6 +22,10 @@ pub async fn serve(mut w: Wire, c: Arc<Config>, lr: rd::LoginRequest) -> Result<
     use anyhow::{ensure, Context};
     use hbb_common::protobuf::Message;
     use tokio::time::{interval, Duration, Instant};
+    if lr.has_port_forward() {
+        ensure!(c.legacy_port_forward, "legacy port forward disabled");
+        return port_forward::serve(w, &c.id, lr.port_forward().clone()).await;
+    }
     let mut files = if lr.has_file_transfer() {
         Some(files::Share::new(
             c.legacy_files.as_ref().context("no share")?,
@@ -31,10 +37,10 @@ pub async fn serve(mut w: Wire, c: Arc<Config>, lr: rd::LoginRequest) -> Result<
     ensure!(files.is_some() || tty, "legacy permission denied");
     let mut response = rd::LoginResponse::new();
     response.set_peer_info(rd::PeerInfo {
-        username: "NekoTunnel".into(),
-        hostname: c.id.clone(),
+        username: crate::api::username(),
+        hostname: crate::api::hostname(),
         platform: "Linux".into(),
-        version: "1.4.6".into(),
+        version: "1.5.0".into(),
         features: Some(rd::Features {
             terminal: tty,
             ..Default::default()

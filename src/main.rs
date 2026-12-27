@@ -1,4 +1,4 @@
-use nekotunnel::{identity, ipc, legacy, mux, network};
+use nekotunnel::{approval, identity, ipc, legacy, mux, network};
 mod bench;
 use anyhow::{ensure, Context, Result};
 use clap::{Parser, Subcommand};
@@ -22,17 +22,68 @@ struct Args {
     command: Command,
 }
 #[derive(Subcommand)]
+enum Filter {
+    Status,
+    /// Add a controller. With --key, require this controller's public key too.
+    Add {
+        id: String,
+        #[arg(long)]
+        key: Option<String>,
+    },
+    Remove {
+        id: String,
+    },
+    Enable,
+    /// Keep entries for later, but stop filtering. Available even when locked out.
+    Disable,
+}
+#[derive(Subcommand)]
 enum Command {
+    /// Internal files.v2 fallback for volumes without hard links.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    PublishPartial {
+        partial: PathBuf,
+        destination: PathBuf,
+    },
     /// Generate a new device. Host password is read from stdin.
     Init {
+        /// RustDesk public server string, QR payload or JSON in a local file.
+        #[arg(long,conflicts_with_all=["server","relay","api_server","key"])]
+        server_config: Option<PathBuf>,
+        #[arg(long, required_unless_present = "server_config")]
+        server: Option<String>,
+        #[arg(long, required_unless_present = "server_config")]
+        relay: Option<String>,
         #[arg(long)]
-        server: String,
-        #[arg(long)]
-        relay: String,
-        #[arg(long)]
-        key: String,
+        api_server: Option<String>,
+        #[arg(long, required_unless_present = "server_config")]
+        key: Option<String>,
         #[arg(long)]
         host: bool,
+    },
+    /// Print public RustDesk server settings. --qr adds the config= prefix.
+    ExportServer {
+        #[arg(long)]
+        qr: bool,
+    },
+    /// Update server settings from a RustDesk string or JSON on stdin.
+    ImportServer,
+    /// Manage the optional controller ID filter locally.
+    Allowlist {
+        #[command(subcommand)]
+        action: Filter,
+    },
+    /// Rotate the host password using stdin or NEKO_PASSWORD.
+    Passwd,
+    /// Show or change classic Linux services. Use --files off to disable.
+    Legacy {
+        #[arg(long,action=clap::ArgAction::Set)]
+        terminal: Option<bool>,
+        #[arg(long,action=clap::ArgAction::Set)]
+        port_forward: Option<bool>,
+        #[arg(long)]
+        files: Option<PathBuf>,
     },
     /// Show only the device ID and public key.
     Info,
@@ -48,6 +99,16 @@ enum Command {
     Revoke { public: String },
     /// Register this headless device and accept authenticated sessions.
     Serve,
+    /// Manage pending manual-approval connection requests on a running host.
+    Requests {
+        #[command(subcommand)]
+        action: RequestAction,
+    },
+    /// Inspect or refresh the temporary random password on a running host.
+    Auth {
+        #[command(subcommand)]
+        action: AuthAction,
+    },
     /// Expose named streams to the current user. First line on the socket names the service.
     Connect {
         peer: String,
@@ -75,6 +136,30 @@ enum Command {
         route: network::Route,
     },
 }
+// Node's rename may replace an existing file. MoveFileExW with no flags
+// neither replaces a competing destination nor falls back to copying.
+#[cfg(windows)]
+fn publish_partial(partial: &Path, destination: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let name = partial.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    ensure!(
+        partial.is_absolute()
+            && partial.parent() == destination.parent()
+            && name.starts_with(".neko-")
+            && name.ends_with(".partial")
+            && partial.symlink_metadata()?.is_file(),
+        "expected a sibling partial file"
+    );
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let src = wide(partial);
+    let dst = wide(destination);
+    if unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
 async fn check(tx: mux::Dialer) -> Result<()> {
     ensure!(mux::open(&tx, "not-allowed").await.is_err(), "ACL failed");
     let mut tasks = tokio::task::JoinSet::new();
@@ -109,6 +194,15 @@ async fn serve(path: &Path) -> Result<()> {
         let mut c = Arc::new(Config::load(path)?);
         ensure!(c.can_serve(), "create a host config with init --host");
         let (tx, mut rx) = mpsc::channel(16);
+        let hub = approval::ApprovalHub::new(c.id.clone());
+        let admin_ep = approval::admin_ipc_endpoint(path);
+        let admin_hub = hub.clone();
+        let admin_task = tokio::spawn(async move {
+            if let Err(e) = approval::serve_admin(admin_ep, admin_hub).await {
+                eprintln!("admin ipc: {e}");
+            }
+        });
+        println!("READY temp_password={}", hub.temp_password());
         let listener = network::listen(c.clone(), tx);
         tokio::pin!(listener);
         let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -130,10 +224,10 @@ async fn serve(path: &Path) -> Result<()> {
                 Some(r)=sessions.join_next(), if !sessions.is_empty()=>match r{Ok(Ok(()))=>{},Ok(Err(e))=>eprintln!("peer: {e}"),Err(e)=>eprintln!("task: {e}")},
                 Some((mut w,policy))=rx.recv()=>{
                     let Ok(slot)=slots.clone().try_acquire_owned() else{continue};
-                    let (c,attempts)=(c.clone(),limits.clone());
+                    let (c,attempts,hub)=(c.clone(),limits.clone(),hub.clone());
                     sessions.spawn(async move {
                         let _slot=slot;
-                        match timeout(Duration::from_secs(30),identity::accept(&mut w,&c,&attempts,policy)).await??{
+                        match timeout(Duration::from_secs(120),identity::accept_with_hub(&mut w,&c,&attempts,policy,Some(&hub))).await??{
                             Access::Named(key)=>mux::serve(w,c,key).await,
                             Access::Legacy(lr)=>legacy::serve(w,c,*lr).await,
                             Access::Baseline=>{
@@ -146,9 +240,21 @@ async fn serve(path: &Path) -> Result<()> {
                 }
             }
         }
+        admin_task.abort();
         sessions.shutdown().await;
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
+}
+#[derive(Subcommand)]
+enum RequestAction {
+    List,
+    Approve { id: u64 },
+    Deny { id: u64 },
+}
+#[derive(Subcommand)]
+enum AuthAction {
+    Status,
+    Refresh,
 }
 #[tokio::main(worker_threads = 4)]
 async fn main() -> Result<()> {
@@ -156,11 +262,98 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     match args.command {
         Command::Init {
+            server_config,
             server,
             relay,
+            api_server,
             key,
             host,
-        } => identity::create(&args.config, server, relay, key, host),
+        } => {
+            if let Some(file) = server_config {
+                let text = std::fs::read_to_string(file)?;
+                Config::create_from_server(&args.config, &text, host)
+            } else {
+                identity::create(
+                    &args.config,
+                    server.context("--server required")?,
+                    relay.context("--relay required")?,
+                    api_server,
+                    key.context("--key required")?,
+                    host,
+                )
+            }
+        }
+        #[cfg(windows)]
+        Command::PublishPartial {
+            partial,
+            destination,
+        } => publish_partial(&partial, &destination),
+        Command::ExportServer { qr } => {
+            let c = Config::load(&args.config)?;
+            println!("{}{}", if qr { "config=" } else { "" }, c.export_server()?);
+            Ok(())
+        }
+        Command::ImportServer => {
+            let mut c = Config::load(&args.config)?;
+            let input = std::io::read_to_string(std::io::stdin())?;
+            c.import_server(&input)?;
+            c.store(&args.config)
+        }
+        Command::Passwd => {
+            let mut c = Config::load(&args.config)?;
+            c.set_password(&identity::password()?)?;
+            c.store(&args.config)
+        }
+        Command::Legacy {
+            terminal,
+            port_forward,
+            files,
+        } => {
+            let mut c = Config::load(&args.config)?;
+            ensure!(c.can_serve(), "expected a host config");
+            if terminal.is_some() || port_forward.is_some() || files.is_some() {
+                if let Some(t) = terminal {
+                    c.legacy_terminal = t
+                }
+                if let Some(p) = port_forward {
+                    c.legacy_port_forward = p
+                }
+                if let Some(dir) = files {
+                    c.legacy_files = (dir != Path::new("off")).then_some(dir)
+                }
+                c.store(&args.config)?;
+            }
+            println!(
+                "{}",
+                serde_json::json!({"files":c.legacy_files,"terminal":c.legacy_terminal,"port_forward":c.legacy_port_forward})
+            );
+            Ok(())
+        }
+        Command::Allowlist { action } => {
+            let mut c = Config::load(&args.config)?;
+            ensure!(c.can_serve(), "expected a host config");
+            match action {
+                Filter::Add { id, key } => {
+                    ensure!(
+                        !c.allowlist.ids.contains_key(&id),
+                        "ID exists; remove it before replacing its pin"
+                    );
+                    c.allowlist.ids.insert(id, key);
+                }
+                Filter::Remove { id } => {
+                    ensure!(c.allowlist.ids.remove(&id).is_some(), "ID not listed")
+                }
+                Filter::Enable => c.allowlist.enabled = true,
+                Filter::Disable => c.allowlist.enabled = false,
+                Filter::Status => {
+                    println!("{}", serde_json::to_string(&c.allowlist)?);
+                    return Ok(());
+                }
+            }
+            c.store(&args.config)?;
+            println!("{}", serde_json::to_string(&c.allowlist)?);
+            Ok(())
+        }
         Command::Info => Config::load(&args.config)?.show(),
         Command::Service { name, endpoint } => {
             let mut c = Config::load(&args.config)?;
@@ -176,10 +369,32 @@ async fn main() -> Result<()> {
         }
         Command::Revoke { public } => {
             let mut c = Config::load(&args.config)?;
-            ensure!(c.grants.remove(&public).is_some(), "no such grant");
+            if public != "*" && c.grants.contains_key("*") {
+                // A removed explicit grant must not inherit the wildcard on the next login.
+                c.grants.insert(public, vec![]);
+            } else {
+                ensure!(c.grants.remove(&public).is_some(), "no such grant");
+            }
             c.store(&args.config)
         }
         Command::Serve => serve(&args.config).await,
+        Command::Requests { action } => {
+            let payload = match action {
+                RequestAction::List => serde_json::json!({"cmd": "list"}),
+                RequestAction::Approve { id } => serde_json::json!({"cmd": "approve", "id": id}),
+                RequestAction::Deny { id } => serde_json::json!({"cmd": "deny", "id": id}),
+            };
+            println!("{}", approval::send_admin(&args.config, payload).await?);
+            Ok(())
+        }
+        Command::Auth { action } => {
+            let payload = match action {
+                AuthAction::Status => serde_json::json!({"cmd": "status"}),
+                AuthAction::Refresh => serde_json::json!({"cmd": "refresh_password"}),
+            };
+            println!("{}", approval::send_admin(&args.config, payload).await?);
+            Ok(())
+        }
         Command::Connect {
             ref peer, route, ..
         }

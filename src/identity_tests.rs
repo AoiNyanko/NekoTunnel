@@ -11,6 +11,7 @@ fn fixture() -> (Config, Config, Vec<u8>) {
             id: id.into(),
             server: "unused".into(),
             relay: "unused".into(),
+            api_server: None,
             key: B64.encode(root.0),
             uuid: uuid::Uuid::new_v4().to_string(),
             secret: B64.encode(secret.0),
@@ -19,8 +20,11 @@ fn fixture() -> (Config, Config, Vec<u8>) {
             totp: None,
             services: BTreeMap::from([("echo".into(), "builtin:echo".into())]),
             grants: BTreeMap::new(),
+            allowlist: Allowlist::default(),
             legacy_files: None,
             legacy_terminal: false,
+            legacy_port_forward: false,
+            auth_mode: Default::default(),
         }
     };
     let mut server = config("123456789");
@@ -308,4 +312,108 @@ async fn classic_file_download_upload_and_confinement() -> Result<()> {
     assert_eq!(fs::read(root.join("upload"))?, b"abc");
     fs::remove_dir_all(root)?;
     Ok(())
+}
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn classic_port_forward_round_trip() -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port() as i32;
+    let echo = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut s, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 64];
+                if let Ok(n) = s.read(&mut buf).await {
+                    let _ = s.write_all(&buf[..n]).await;
+                }
+            });
+        }
+    });
+    // 1. Raw single-stream port forward
+    let (mut s, _, _) = fixture();
+    s.legacy_port_forward = true;
+    let mut req = rd::LoginRequest::new();
+    req.set_port_forward(rd::PortForward {
+        host: "127.0.0.1".into(),
+        port,
+        multiplex: false,
+        ..Default::default()
+    });
+    let mut b = classic(s.clone(), req, 1 << 7).await?;
+    b.set_raw();
+    b.send_bytes(bytes::Bytes::from_static(b"ping-raw")).await?;
+    let got = timeout(Duration::from_secs(3), b.next()).await?.unwrap()?;
+    assert_eq!(&got[..], b"ping-raw");
+    drop(b);
+
+    // 2. Multiplexed port forward
+    let mut req = rd::LoginRequest::new();
+    req.set_port_forward(rd::PortForward {
+        host: "127.0.0.1".into(),
+        port,
+        multiplex: true,
+        ..Default::default()
+    });
+    let mut b = classic(s, req, 1 << 7).await?;
+    let mut open = rd::PortForwardChannel::new();
+    open.set_open(rd::PortForwardOpen {
+        channel_id: 1,
+        host: "127.0.0.1".into(),
+        port,
+        window: 65536,
+        ..Default::default()
+    });
+    let mut msg = rd::Message::new();
+    msg.set_port_forward_channel(open);
+    b.send(&msg).await?;
+    assert!(
+        receive(&mut b)
+            .await?
+            .port_forward_channel()
+            .opened()
+            .success
+    );
+    let mut data = rd::PortForwardChannel::new();
+    data.set_data(rd::PortForwardData {
+        channel_id: 1,
+        data: bytes::Bytes::from_static(b"ping-mux"),
+        ..Default::default()
+    });
+    msg.set_port_forward_channel(data);
+    b.send(&msg).await?;
+    assert_eq!(
+        &receive(&mut b).await?.port_forward_channel().data().data[..],
+        b"ping-mux"
+    );
+    drop(b);
+    let _ = timeout(Duration::from_secs(3), echo).await;
+    Ok(())
+}
+#[tokio::test]
+async fn wildcard_id_filter_pin_and_password_rotation() {
+    let (mut host, c, cert) = fixture();
+    host.grants = BTreeMap::from([("*".into(), vec!["echo".into()])]);
+    let check = |s: Config, p: &'static str| login(s, c.clone(), cert.clone(), u64::MAX, p, None);
+    assert!(check(host.clone(), PASSWORD).await);
+    assert!(!check(host.clone(), "wrong password").await);
+    host.allowlist.enabled = true;
+    assert!(host.validate().is_err());
+    host.allowlist.ids.insert("123123123".into(), None);
+    assert!(!check(host.clone(), PASSWORD).await);
+    host.allowlist.ids.insert(c.id.clone(), None);
+    assert!(check(host.clone(), PASSWORD).await);
+    let key = B64.encode(c.pk().unwrap().0);
+    host.allowlist
+        .ids
+        .insert(c.id.clone(), Some(B64.encode(host.pk().unwrap().0)));
+    assert!(!check(host.clone(), PASSWORD).await);
+    host.allowlist.ids.insert(c.id.clone(), Some(key.clone()));
+    assert!(!host.allowlist.permits(&c.id, None));
+    assert!(check(host.clone(), PASSWORD).await);
+    host.set_password("new test password").unwrap();
+    assert!(!check(host.clone(), PASSWORD).await);
+    assert!(check(host.clone(), "new test password").await);
+    host.grants.insert(key, vec![]);
+    assert!(!check(host, "new test password").await);
 }

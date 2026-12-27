@@ -2,7 +2,7 @@
 
 把 RustDesk 的设备连接能力交给应用使用。一个独立的无头进程负责注册 ID、验证签名、打洞、中继和端到端加密。应用按名字打开双工字节流，使用本地 Unix Socket 或 Windows 命名管道接入。无需启动远程桌面，无需配置子网路由。
 
-**状态为协作预览版。** Windows x64 控制端与 Debian x86_64 主机已联通。首批接入是 DeepSeek Harness 与 dsh-Go。请先阅读 [交接记录、实测数据与缺口](docs/HANDOFF.md) 和 [接入测试与参考版本](docs/INTEGRATIONS.md)。请用独立测试账号和工作区试用。
+**本地测试版 0.1.0-preview.2** 支持在 Windows x64 上用 Harness 远程窗口和 dsh-Go 访问同一台 Debian x86_64 主机。先看[启动与试用](docs/PREVIEW.md)。从源码构建请参阅[接入与打包](docs/INTEGRATIONS.md)和[交接记录、实测数据与缺口](docs/HANDOFF.md)。请用独立测试账号和工作区试用。
 
 ```text
 Harness 远程窗口 / dsh-Go / 自定义应用
@@ -17,6 +17,8 @@ NekoTunnel 控制端 ── RustDesk ID、签名、KX v1 ── NekoTunnel Host
 
 两端使用独立身份，可以与常规 RustDesk 共存。使用现有 Neko hbbs、hbbr。没有修改线上服务器，也没有在普通 RustDesk 客户端里添加 Agent 入口。新通道独立协商 `nekotunnel/1+yamux`，不会悄悄切回传统端口转发。
 
+**当前源码** 新增独立 dsh-Go FFI 接入、RustDesk 配置导入与分享、按需启用的 ID 白名单及无头管理命令。使用前请看[主机权限和接入](docs/ACCESS.md)。已打包的 preview.2 不含这些更新。
+
 ## 构建
 
 运行时当前按相邻目录引用 [RustDesk Neko](https://github.com/AoiNyanko/rustdesk-neko/tree/f247dfabe1e7ed7e74d7a7ebb0a19ae51ba1c790) 中的 QUIC 适配、`libs/base` 和 `libs/hbb_common`。在一个空的工作目录运行以下命令。已有这些目录时请核对提交，保留原有工作区。
@@ -29,8 +31,11 @@ git -C rustdesk submodule update --init libs/hbb_common
 cd NekoTunnel
 cargo build --release --locked
 cargo test --locked
-node --test tests/files.test.mjs
+node --test tests/*.test.mjs
+cargo test --locked --test loopback -- --ignored --nocapture
 ```
+
+最后一条在本机模拟会合服务，运行真实的 Host、控制端和重连测试，无需公网账号。更多测试模式见 [本机复测](docs/HANDOFF.md#本机复测)。
 
 实测 Rust 1.101.0、Node.js 24 / 26。Rust 核心不依赖 Flutter 或 Electron。Windows 使用 MSVC 和 Windows SDK，Debian 构建需要 C/C++ 工具链、pkg-config、OpenSSL 开发文件等。Node SDK 只使用内置模块。构建好的二进制可以单独部署，也可放进 SDK 的 `bin/`，或以 `NEKO_RUNTIME` 指定绝对路径。
 
@@ -48,7 +53,7 @@ nekotunnel -c $env:NEKO_CONFIG init --server $env:HBBS --relay $env:HBBR --key $
 nekotunnel -c $env:NEKO_CONFIG info
 ```
 
-把输出中的 `public` 通过可信渠道交给主机管理员。只有管理员明确授权的公钥才能打开对应服务。
+下例采用逐台公钥授权。若仅需口令登录，主机可按服务授权通配符 `'*'`，无需传递每台控制端的公钥。两种方式都要校验 hbbs 公钥。
 
 **Debian 主机**（Bash）
 
@@ -101,12 +106,12 @@ export async function ping({config,peer,password}) {
 }
 ```
 
-[应用接入说明](docs/INTEGRATIONS.md) 包含 Harness 插件、dsh-Go 补丁、独立文件服务和关闭步骤。ACP、MCP 可使用相同的字节流接口，目前未随附专用适配器。
+[应用接入说明](docs/INTEGRATIONS.md) 包含 Harness 插件、dsh-Go 补丁、独立启动器文件收发、只读事件恢复和通用 stdio 桥。MCP SDK 样例已跨机实测，ACP 尚未实测。连接问题跟踪见[网络排查记录](docs/NETWORK.md)。
 
 ## 权限边界
 
 授予 `harness` 等于授予对应 Harness 实例的完整操作权限，包括终端、文件与审批。工作区选择无法隔离主机账户。建议使用专用系统用户或容器。远程应用的身份由签名、公钥授权、口令和可选 TOTP 共同确定。本地 IPC 和启动器依赖当前操作系统用户的可信边界。
 
-纯隧道默认关闭所有传统入口。Linux 可显式启用兼容文件传输或终端，见 [交接记录](docs/HANDOFF.md)。启用传统终端等于允许通过传统口令登录的客户端执行该系统用户权限下的命令。请勿在未理解差异时开启。
+纯隧道默认关闭所有传统入口。Linux 可显式启用兼容文件传输、终端及 TCP 转发，见[权限说明](docs/ACCESS.md)。启用传统终端等于允许通过传统口令登录的客户端执行该系统用户权限下的命令。请勿在未理解差异时开启。
 
 采用 [AGPL-3.0-only](LICENSE)。上游依赖及补丁来源见 [参考版本](docs/INTEGRATIONS.md#参考版本)。

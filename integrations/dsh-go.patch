@@ -1,5 +1,30 @@
+diff --git a/app/android/app/build.gradle.kts b/app/android/app/build.gradle.kts
+index 777a0be..841a182 100644
+--- a/app/android/app/build.gradle.kts
++++ b/app/android/app/build.gradle.kts
+@@ -107,7 +107,7 @@ android {
+     // carry that API (no longer in android.jar). Device-test classpath only.
+     useLibrary("android.test.base")
+     useLibrary("android.test.runner")
+-    ndkVersion = flutter.ndkVersion
++    ndkVersion = providers.environmentVariable("ANDROID_NDK_VERSION").orNull ?: flutter.ndkVersion
+
+     compileOptions {
+         sourceCompatibility = JavaVersion.VERSION_17
+diff --git a/app/android/gradle.properties b/app/android/gradle.properties
+index b9feac8..e8db81e 100644
+--- a/app/android/gradle.properties
++++ b/app/android/gradle.properties
+@@ -7,6 +7,7 @@ android.newDsl=false
+ # This builtInKotlin flag was added by the Flutter template
+ android.builtInKotlin=false
+ kotlin.daemon.jvmargs=-Xmx1536m
++kotlin.incremental=false
+ # Flutter's plugin otherwise fills defaultConfig's abiFilters with every ABI it
+ # supports, and a flavor's filter only adds to that: the arm64 APK carried
+ # armeabi-v7a and x86_64 plugin libraries with no Flutter engine beside them.
 diff --git a/app/lib/desktop/ui/desktop_frame.dart b/app/lib/desktop/ui/desktop_frame.dart
-index e434e44db9df24bae116086e40c71b9dee85bbe1..2afc6b7c52cff04d52fa18b8efdff9903f20d57f 100644
+index e434e44..2afc6b7 100644
 --- a/app/lib/desktop/ui/desktop_frame.dart
 +++ b/app/lib/desktop/ui/desktop_frame.dart
 @@ -48,6 +48,7 @@ import 'desktop_sidebar.dart';
@@ -9,22 +34,22 @@ index e434e44db9df24bae116086e40c71b9dee85bbe1..2afc6b7c52cff04d52fa18b8efdff990
 +import '../../remote/neko/mode.dart';
  import 'right_click.dart';
  import 'window_controls.dart' show windowControlsProvider;
- 
+
 @@ -134,6 +135,7 @@ class DesktopFrameState extends ConsumerState<DesktopFrame> with SingleTickerPro
    NavigatorState? get _front => _navigators[ref.read(desktopSectionProvider)]!.currentState;
- 
+
    void show(DesktopSection section) {
 +    if (section == DesktopSection.devices && ref.read(nekoPeerProvider) != null) return;
      if (section == DesktopSection.agents) {
        unawaited(ref.read(agentBackendsScanProvider.notifier).maybeRefresh());
      }
 diff --git a/app/lib/desktop/ui/desktop_sidebar.dart b/app/lib/desktop/ui/desktop_sidebar.dart
-index a9b29ab9bc725f9ca91663b8c64155c533e35fe4..1f83f0f4496e831e4a75f7327b508570c97a77e5 100644
+index a9b29ab..1f83f0f 100644
 --- a/app/lib/desktop/ui/desktop_sidebar.dart
 +++ b/app/lib/desktop/ui/desktop_sidebar.dart
 @@ -25,6 +25,7 @@ import 'package:flutter/material.dart';
  import 'package:flutter_riverpod/flutter_riverpod.dart';
- 
+
  import '../../l10n/l10n.dart';
 +import '../../remote/neko/mode.dart';
  import '../../state/agent_backend_state.dart';
@@ -74,11 +99,50 @@ index a9b29ab9bc725f9ca91663b8c64155c533e35fe4..1f83f0f4496e831e4a75f7327b508570
                        semanticLabel: '$name，$line',
                        child: Stack(
                          children: [
+diff --git a/app/lib/desktop/window.dart b/app/lib/desktop/window.dart
+index aebad04..11d3d92 100644
+--- a/app/lib/desktop/window.dart
++++ b/app/lib/desktop/window.dart
+@@ -239,7 +239,7 @@ class DesktopWindow with WindowListener, TrayListener, WidgetsBindingObserver im
+   }
+
+   /// Sets the window up and shows it where it was. Call once, before `runApp`.
+-  Future<void> init({bool startMinimized = false}) async {
++  Future<void> init({bool startMinimized = false, bool tunnel = false}) async {
+     if (!isDesktop) return;
+     if (_isMacOS) {
+       WidgetsBinding.instance.addObserver(this);
+@@ -247,8 +247,9 @@ class DesktopWindow with WindowListener, TrayListener, WidgetsBindingObserver im
+       startMinimized = startMinimized || await _openedAtLogin();
+     }
+     final prefs = _prefs = await SharedPreferences.getInstance();
+-    closeToTray.value = prefs.getBool(_closeToTrayKey) ?? true;
+-    await _syncAutoStart();
++    // A tunnel window belongs to the launcher. Closing it releases its connection.
++    closeToTray.value = !tunnel && (prefs.getBool(_closeToTrayKey) ?? true);
++    if (!tunnel) await _syncAutoStart();
+     // Resolve startup language before creating the tray menu so English systems never start with Chinese labels.
+     AppLocale.use(
+       AppLocale.resolve(
+@@ -279,6 +280,7 @@ class DesktopWindow with WindowListener, TrayListener, WidgetsBindingObserver im
+       },
+     );
+     isMaximized.value = !startMinimized && maximized;
++    if (tunnel) return;
+     if (_isMacOS) await _showMenuBar(appL10n);
+     await _initTray();
+     if (startMinimized && !_trayReady) {
 diff --git a/app/lib/main.dart b/app/lib/main.dart
-index 16e604aa505d6f9d007966b3941e9644ba70acf8..5a9f3e6409c32ec9a862013218c6590516931963 100644
+index 16e604a..02bd7e1 100644
 --- a/app/lib/main.dart
 +++ b/app/lib/main.dart
-@@ -16,6 +16,8 @@ import 'diagnostics/app_error_log.dart';
+@@ -1,4 +1,5 @@
+ import 'dart:async';
++import 'dart:io' show exit;
+ import 'dart:ui';
+
+ import 'package:flutter/material.dart';
+@@ -16,6 +17,8 @@ import 'diagnostics/app_error_log.dart';
  import 'feel/feel.dart';
  import 'launch/launch_state.dart';
  import 'links/page_links.dart' show registerPageLink, tavernPageLink;
@@ -87,15 +151,19 @@ index 16e604aa505d6f9d007966b3941e9644ba70acf8..5a9f3e6409c32ec9a862013218c65905
  import 'runtime/local_paths.dart';
  import 'state/agent_backend_state.dart' show AgentBackendChoiceController;
  import 'state/hosts_state.dart' show HostRef;
-@@ -33,6 +35,7 @@ Future<void> _startApp([List<String> args = const []]) async {
+@@ -33,6 +36,11 @@ Future<void> _startApp([List<String> args = const []]) async {
    if (!frameProbeEnabled) SteadyFrameBinding();
    WidgetsFlutterBinding.ensureInitialized();
    appErrorCapture.install();
 +  final bridge = isDesktop ? NekoBridge.fromEnvironment() : null;
++  // The bundled companion must never launch a local engine when opened on its own.
++  if (isDesktop && const bool.fromEnvironment('NEKO_TUNNEL_ONLY') && bridge == null) {
++    exit(2);
++  }
    // The first frame is already in the chosen language (设置 → 语言), and is the launch
    // window's own picture (启动画面, lib/launch/launch_state.dart).
    // Preload language, launch frame, local paths, and startup agent so frame 1
-@@ -41,7 +44,7 @@ Future<void> _startApp([List<String> args = const []]) async {
+@@ -41,7 +49,7 @@ Future<void> _startApp([List<String> args = const []]) async {
      AppLanguageController.load(),
      LaunchController.begin(),
      LocalPaths.load(),
@@ -104,10 +172,12 @@ index 16e604aa505d6f9d007966b3941e9644ba70acf8..5a9f3e6409c32ec9a862013218c65905
    ]);
    // MIT / OFL notices must ship with the APK, not just the sources.
    // 声音与触感: the stored choices and the launch sound first; the remaining 16 WAVs
-@@ -56,6 +59,11 @@ Future<void> _startApp([List<String> args = const []]) async {
+@@ -55,7 +63,12 @@ Future<void> _startApp([List<String> args = const []]) async {
+   // through AnnotatedRegion(dshSystemOverlay(...)).
    if (isDesktop) {
      // No system bars to colour; the window is set up (frameless, remembered place, tray) first.
-     await DesktopWindow.instance.init(startMinimized: args.contains('--minimized'));
+-    await DesktopWindow.instance.init(startMinimized: args.contains('--minimized'));
++    await DesktopWindow.instance.init(startMinimized: args.contains('--minimized'), tunnel: bridge != null);
 +    if (bridge != null) {
 +      runApp(nekoDesktop(bridge));
 +      _scheduleDeferredWarmup();
@@ -118,7 +188,7 @@ index 16e604aa505d6f9d007966b3941e9644ba70acf8..5a9f3e6409c32ec9a862013218c65905
      );
 diff --git a/app/lib/remote/neko/bridge.dart b/app/lib/remote/neko/bridge.dart
 new file mode 100644
-index 0000000000000000000000000000000000000000..4b82221a802f9aa6c90468afc61a4ee930bff961
+index 0000000..4b82221
 --- /dev/null
 +++ b/app/lib/remote/neko/bridge.dart
 @@ -0,0 +1,39 @@
@@ -163,7 +233,7 @@ index 0000000000000000000000000000000000000000..4b82221a802f9aa6c90468afc61a4ee9
 +}
 diff --git a/app/lib/remote/neko/desktop.dart b/app/lib/remote/neko/desktop.dart
 new file mode 100644
-index 0000000000000000000000000000000000000000..baa85ea8f8dcf37d963a42c5e3e237c1894f2825
+index 0000000..baa85ea
 --- /dev/null
 +++ b/app/lib/remote/neko/desktop.dart
 @@ -0,0 +1,62 @@
@@ -231,7 +301,7 @@ index 0000000000000000000000000000000000000000..baa85ea8f8dcf37d963a42c5e3e237c1
 +}
 diff --git a/app/lib/remote/neko/mode.dart b/app/lib/remote/neko/mode.dart
 new file mode 100644
-index 0000000000000000000000000000000000000000..2d6ca1bb8c81e528dc536694bc87bbd0b135dc5d
+index 0000000..2d6ca1b
 --- /dev/null
 +++ b/app/lib/remote/neko/mode.dart
 @@ -0,0 +1,16 @@
@@ -251,9 +321,1452 @@ index 0000000000000000000000000000000000000000..2d6ca1bb8c81e528dc536694bc87bbd0
 +  yield client.mux.state == DshConnectionState.connected;
 +  yield* client.mux.states.map((state) => state == DshConnectionState.connected);
 +});
+diff --git a/app/lib/remote/neko/neko_ffi.dart b/app/lib/remote/neko/neko_ffi.dart
+new file mode 100644
+index 0000000..8e035b1
+--- /dev/null
++++ b/app/lib/remote/neko/neko_ffi.dart
+@@ -0,0 +1,205 @@
++import 'dart:convert';
++import 'dart:ffi';
++import 'dart:io';
++import 'dart:isolate';
++
++import 'package:ffi/ffi.dart';
++
++typedef _EnsureIdNative = Pointer<Utf8> Function(Pointer<Utf8>);
++typedef _EnsureIdDart = Pointer<Utf8> Function(Pointer<Utf8>);
++
++typedef _ConnectNative = Pointer<Utf8> Function(Pointer<Utf8>);
++typedef _ConnectDart = Pointer<Utf8> Function(Pointer<Utf8>);
++
++typedef _AliveNative = Int32 Function(Uint64);
++typedef _AliveDart = int Function(int);
++
++typedef _CloseNative = Void Function(Uint64);
++typedef _CloseDart = void Function(int);
++
++typedef _FreeNative = Void Function(Pointer<Utf8>);
++typedef _FreeDart = void Function(Pointer<Utf8>);
++
++class NekoIdentity {
++  const NekoIdentity({required this.id, required this.publicKey});
++  final String id;
++  final String publicKey;
++}
++
++class NekoBridgeSession {
++  const NekoBridgeSession({required this.handle, required this.port, required this.token, required this.path});
++  final int handle;
++  final int port;
++  final List<int> token;
++  final String path;
++  Uri get base => Uri.parse('http://127.0.0.1:$port');
++
++  // Authenticate each local socket before HTTP or WebSocket bytes. The
++  // capability stays out of URLs, application headers and the remote Harness.
++  HttpClient makeClient() {
++    final http = HttpClient();
++    http.findProxy = (_) => 'DIRECT';
++    http.connectionFactory = (uri, proxyHost, proxyPort) async {
++      if (uri.host != base.host || uri.port != port || proxyHost != null) {
++        throw const SocketException('Unexpected NekoTunnel endpoint');
++      }
++      final task = await Socket.startConnect(InternetAddress.loopbackIPv4, port);
++      return ConnectionTask.fromSocket(
++        task.socket.then((socket) {
++          socket.add(token);
++          return socket;
++        }),
++        task.cancel,
++      );
++    };
++    return http;
++  }
++}
++
++class NekoFfiException implements Exception {
++  const NekoFfiException(this.message);
++  final String message;
++  @override
++  String toString() => message;
++}
++
++DynamicLibrary _openNekoLibrary() {
++  if (Platform.isWindows) {
++    final exeDir = File(Platform.resolvedExecutable).parent.path;
++    final candidates = ['$exeDir${Platform.pathSeparator}nekotunnel.dll', 'nekotunnel.dll'];
++    for (final c in candidates) {
++      if (File(c).existsSync()) return DynamicLibrary.open(c);
++    }
++    return DynamicLibrary.open('nekotunnel.dll');
++  }
++  if (Platform.isAndroid || Platform.isLinux) {
++    return DynamicLibrary.open('libnekotunnel.so');
++  }
++  if (Platform.isMacOS) {
++    return DynamicLibrary.open('libnekotunnel.dylib');
++  }
++  if (Platform.isIOS) {
++    return DynamicLibrary.process();
++  }
++  throw UnsupportedError('NekoTunnel FFI is not supported on ${Platform.operatingSystem}');
++}
++
++class _NekoBindings {
++  _NekoBindings(DynamicLibrary lib)
++    : ensureIdentity = lib.lookupFunction<_EnsureIdNative, _EnsureIdDart>('neko_ensure_identity'),
++      connectBridge = lib.lookupFunction<_ConnectNative, _ConnectDart>('neko_connect_bridge'),
++      bridgeAlive = lib.lookupFunction<_AliveNative, _AliveDart>('neko_bridge_alive'),
++      bridgeClose = lib.lookupFunction<_CloseNative, _CloseDart>('neko_bridge_close'),
++      stringFree = lib.lookupFunction<_FreeNative, _FreeDart>('neko_string_free');
++
++  final _EnsureIdDart ensureIdentity;
++  final _ConnectDart connectBridge;
++  final _AliveDart bridgeAlive;
++  final _CloseDart bridgeClose;
++  final _FreeDart stringFree;
++
++  static _NekoBindings? _cached;
++  static _NekoBindings get instance => _cached ??= _NekoBindings(_openNekoLibrary());
++}
++
++String _takeJson(_NekoBindings b, Pointer<Utf8> ptr) {
++  try {
++    return ptr.toDartString();
++  } finally {
++    b.stringFree(ptr);
++  }
++}
++
++/// Static wrapper around `nekotunnel`'s C-ABI. Blocking network handshakes run
++/// inside a background [Isolate] so Flutter UI frames stay smooth.
++class NekoFfi {
++  static bool get isAvailable {
++    try {
++      _NekoBindings.instance;
++      return true;
++    } catch (_) {
++      return false;
++    }
++  }
++
++  static Future<NekoIdentity> ensureIdentity(String identityPath) {
++    return Isolate.run(() {
++      final b = _NekoBindings.instance;
++      final p = identityPath.toNativeUtf8();
++      try {
++        final raw = _takeJson(b, b.ensureIdentity(p));
++        final map = jsonDecode(raw) as Map<String, dynamic>;
++        if (map['ok'] != true) {
++          throw NekoFfiException((map['error'] as String?) ?? 'failed to initialize NekoTunnel identity');
++        }
++        return NekoIdentity(id: map['id'] as String, publicKey: map['public'] as String);
++      } finally {
++        calloc.free(p);
++      }
++    });
++  }
++
++  static Future<NekoBridgeSession> connectBridge({
++    required String identityPath,
++    required String server,
++    required String relay,
++    required String key,
++    required String peer,
++    required String password,
++    String? otp,
++    String route = 'auto',
++    String service = 'harness',
++  }) {
++    final payload = jsonEncode({
++      'identity_path': identityPath,
++      'server': server,
++      'relay': relay,
++      'key': key,
++      'peer': peer,
++      'password': password,
++      if (otp != null && otp.isNotEmpty) 'otp': otp,
++      'route': route,
++      'service': service,
++    });
++    return Isolate.run(() {
++      final b = _NekoBindings.instance;
++      final p = payload.toNativeUtf8();
++      try {
++        final raw = _takeJson(b, b.connectBridge(p));
++        final map = jsonDecode(raw) as Map<String, dynamic>;
++        if (map['ok'] != true) {
++          throw NekoFfiException((map['error'] as String?) ?? 'NekoTunnel connection failed');
++        }
++        final token = map['token'];
++        if (token is! String || !RegExp(r'^[0-9a-f]{64}$').hasMatch(token)) {
++          b.bridgeClose((map['handle'] as num).toInt());
++          throw const NekoFfiException('请更新配套 NekoTunnel 动态库');
++        }
++        return NekoBridgeSession(
++          token: [for (var i = 0; i < 64; i += 2) int.parse(token.substring(i, i + 2), radix: 16)],
++          handle: (map['handle'] as num).toInt(),
++          port: (map['port'] as num).toInt(),
++          path: (map['path'] as String?) ?? 'auto',
++        );
++      } finally {
++        calloc.free(p);
++      }
++    });
++  }
++
++  static bool isAlive(int handle) {
++    if (handle <= 0) return false;
++    try {
++      return _NekoBindings.instance.bridgeAlive(handle) == 1;
++    } catch (_) {
++      return false;
++    }
++  }
++
++  static void closeBridge(int handle) {
++    if (handle <= 0) return;
++    try {
++      _NekoBindings.instance.bridgeClose(handle);
++    } catch (_) {}
++  }
++}
+diff --git a/app/lib/remote/neko/neko_host_config.dart b/app/lib/remote/neko/neko_host_config.dart
+new file mode 100644
+index 0000000..76bff57
+--- /dev/null
++++ b/app/lib/remote/neko/neko_host_config.dart
+@@ -0,0 +1,214 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:path_provider/path_provider.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++
++import '../../state/hosts_state.dart';
++import 'neko_ffi.dart';
++
++class NekoHostConfig {
++  const NekoHostConfig({
++    required this.id,
++    required this.name,
++    required this.peerId,
++    required this.server,
++    required this.relay,
++    required this.serverKey,
++    this.api = '',
++    this.requireOtp = false,
++    this.route = 'auto',
++    this.service = 'harness',
++  });
++
++  final String id;
++  final String name;
++  final String peerId;
++  final String server;
++  final String relay;
++  final String serverKey;
++  final String api;
++  final bool requireOtp;
++  final String route;
++  final String service;
++
++  String get connectionKey => '$peerId|$server|$relay|$serverKey|$route|$service|$requireOtp';
++
++  Map<String, dynamic> toJson() => {
++    'id': id,
++    'name': name,
++    'peerId': peerId,
++    'server': server,
++    'relay': relay,
++    'serverKey': serverKey,
++    'api': api,
++    'requireOtp': requireOtp,
++    'route': route,
++    'service': service,
++  };
++
++  static NekoHostConfig? fromJson(Map<String, dynamic> m) {
++    final id = m['id'];
++    final name = m['name'];
++    final peerId = m['peerId'];
++    final server = m['server'];
++    final relay = m['relay'];
++    final serverKey = m['serverKey'];
++    if (id is! String ||
++        name is! String ||
++        peerId is! String ||
++        server is! String ||
++        relay is! String ||
++        serverKey is! String) {
++      return null;
++    }
++    return NekoHostConfig(
++      id: id,
++      name: name,
++      peerId: peerId,
++      server: server,
++      relay: relay,
++      serverKey: serverKey,
++      requireOtp: m['requireOtp'] == true,
++      api: (m['api'] as String?) ?? '',
++      route: (m['route'] as String?) ?? 'auto',
++      service: (m['service'] as String?) ?? 'harness',
++    );
++  }
++
++  NekoHostConfig copyWith({
++    String? name,
++    String? peerId,
++    String? server,
++    String? relay,
++    String? serverKey,
++    String? route,
++    String? service,
++  }) => NekoHostConfig(
++    id: id,
++    name: name ?? this.name,
++    peerId: peerId ?? this.peerId,
++    server: server ?? this.server,
++    relay: relay ?? this.relay,
++    serverKey: serverKey ?? this.serverKey,
++    api: api,
++    requireOtp: requireOtp,
++    route: route ?? this.route,
++    service: service ?? this.service,
++  );
++}
++
++class NekoHostsState {
++  const NekoHostsState({this.hosts = const [], this.loaded = false});
++  final List<NekoHostConfig> hosts;
++  final bool loaded;
++
++  NekoHostConfig? byId(String id) {
++    for (final h in hosts) {
++      if (h.id == id) return h;
++    }
++    return null;
++  }
++}
++
++const _kNekoHostsPrefsKey = 'neko_tunnel_hosts_v1';
++String _passwordKey(String hostId) => 'neko_tunnel_pw_$hostId';
++
++Future<String> nekoIdentityPath() async {
++  final dir = await getApplicationSupportDirectory();
++  return '${dir.path}${Platform.pathSeparator}nekotunnel-client.json';
++}
++
++final nekoIdentityProvider = FutureProvider<NekoIdentity?>((ref) async {
++  if (!NekoFfi.isAvailable) return null;
++  final path = await nekoIdentityPath();
++  return NekoFfi.ensureIdentity(path);
++});
++
++class NekoHostsNotifier extends Notifier<NekoHostsState> {
++  // One login only. No OTP is written to preferences or to the password store.
++  final _codes = <String, (String, DateTime)>{};
++  void supplyOtp(NekoHostConfig config, String code) {
++    _codes[config.connectionKey] = (code, DateTime.now());
++  }
++
++  String? takeOtp(NekoHostConfig config) {
++    final entry = _codes.remove(config.connectionKey);
++    if (entry == null || DateTime.now().difference(entry.$2).inSeconds >= 30) return null;
++    return entry.$1;
++  }
++
++  final Completer<void> _ready = Completer<void>();
++  Future<void> get ready => _ready.future;
++
++  @override
++  NekoHostsState build() {
++    unawaited(_load());
++    return const NekoHostsState();
++  }
++
++  Future<void> _load() async {
++    try {
++      final prefs = await SharedPreferences.getInstance();
++      final raw = prefs.getString(_kNekoHostsPrefsKey);
++      final list = <NekoHostConfig>[];
++      if (raw != null && raw.isNotEmpty) {
++        final decoded = jsonDecode(raw);
++        if (decoded is List) {
++          for (final item in decoded) {
++            if (item is Map<String, dynamic>) {
++              final cfg = NekoHostConfig.fromJson(item);
++              if (cfg != null) list.add(cfg);
++            }
++          }
++        }
++      }
++      state = NekoHostsState(hosts: list, loaded: true);
++    } catch (_) {
++      state = const NekoHostsState(hosts: [], loaded: true);
++    } finally {
++      if (!_ready.isCompleted) _ready.complete();
++    }
++  }
++
++  Future<void> _persist(List<NekoHostConfig> hosts) async {
++    final prefs = await SharedPreferences.getInstance();
++    await prefs.setString(_kNekoHostsPrefsKey, jsonEncode(hosts.map((h) => h.toJson()).toList()));
++  }
++
++  Future<void> save(NekoHostConfig config, {String? password}) async {
++    await ready;
++    final list = [...state.hosts];
++    final idx = list.indexWhere((h) => h.id == config.id);
++    if (idx >= 0) {
++      list[idx] = config;
++    } else {
++      list.add(config);
++    }
++    // Save the credential before publishing a host that can be opened immediately.
++    if (password != null && password.isNotEmpty) {
++      final store = ref.read(secretStoreProvider);
++      await store.write(_passwordKey(config.id), password);
++    }
++    await _persist(list);
++    state = NekoHostsState(hosts: list, loaded: true);
++  }
++
++  Future<void> remove(String id) async {
++    await ready;
++    final list = state.hosts.where((h) => h.id != id).toList();
++    state = NekoHostsState(hosts: list, loaded: true);
++    await _persist(list);
++    final store = ref.read(secretStoreProvider);
++    await store.delete(_passwordKey(id));
++  }
++
++  Future<String?> loadPassword(String id) async {
++    final store = ref.read(secretStoreProvider);
++    return store.read(_passwordKey(id));
++  }
++}
++
++final nekoHostsProvider = NotifierProvider<NekoHostsNotifier, NekoHostsState>(NekoHostsNotifier.new);
+diff --git a/app/lib/remote/neko/neko_host_form.dart b/app/lib/remote/neko/neko_host_form.dart
+new file mode 100644
+index 0000000..b87520a
+--- /dev/null
++++ b/app/lib/remote/neko/neko_host_form.dart
+@@ -0,0 +1,305 @@
++import 'dart:async';
++import 'dart:io';
++
++import '../../ui/share/qr_code.dart';
++import '../../ui/remote/pairing_page.dart' show pairingScannerProvider;
++import 'neko_server.dart';
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++import '../../ui/shell/page_frame.dart';
++import 'neko_host_config.dart';
++
++class NekoHostFormPage extends ConsumerStatefulWidget {
++  const NekoHostFormPage({super.key, this.existing});
++  final NekoHostConfig? existing;
++
++  @override
++  ConsumerState<NekoHostFormPage> createState() => _NekoHostFormPageState();
++}
++
++class _NekoHostFormPageState extends ConsumerState<NekoHostFormPage> {
++  final _formKey = GlobalKey<FormState>();
++  late final TextEditingController _name;
++  late final TextEditingController _peerId;
++  late final TextEditingController _password;
++  late final TextEditingController _server;
++  late final TextEditingController _relay;
++  late final TextEditingController _serverKey;
++  late final TextEditingController _api;
++  late String _route;
++  late bool _requireOtp;
++  bool _saving = false;
++
++  @override
++  void initState() {
++    super.initState();
++    final e = widget.existing;
++    _name = TextEditingController(text: e?.name ?? '远程 Harness');
++    _peerId = TextEditingController(text: e?.peerId ?? '');
++    _password = TextEditingController();
++    _server = TextEditingController(text: e?.server ?? '');
++    _relay = TextEditingController(text: e?.relay ?? '');
++    _serverKey = TextEditingController(text: e?.serverKey ?? '');
++    _api = TextEditingController(text: e?.api ?? '');
++    _requireOtp = e?.requireOtp ?? false;
++    _route = e?.route ?? 'auto';
++  }
++
++  @override
++  void dispose() {
++    _name.dispose();
++    _peerId.dispose();
++    _password.dispose();
++    _api.dispose();
++    _server.dispose();
++    _relay.dispose();
++    _serverKey.dispose();
++    super.dispose();
++  }
++
++  void _message(String text) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
++
++  NekoServer _readServer() => NekoServer(host: _server.text, relay: _relay.text, key: _serverKey.text, api: _api.text);
++
++  Future<void> _import({bool scan = false}) async {
++    final text = scan
++        ? await Navigator.of(context).push<String>(
++            MaterialPageRoute(
++              builder: (context) => Scaffold(
++                appBar: AppBar(title: const Text('扫描 RustDesk 服务器配置')),
++                body: Center(
++                  child: AspectRatio(
++                    aspectRatio: 1,
++                    child: ref.read(pairingScannerProvider)(context, (value) {
++                      if (ModalRoute.of(context)?.isCurrent == true) Navigator.pop(context, value);
++                    }),
++                  ),
++                ),
++              ),
++            ),
++          )
++        : (await Clipboard.getData(Clipboard.kTextPlain))?.text;
++    if (!mounted || text == null) return;
++    try {
++      final server = NekoServer.decode(text);
++      _server.text = server.host;
++      _relay.text = server.relay;
++      _api.text = server.api;
++      _serverKey.text = server.key;
++      _message('已填入服务器配置，请核对来源和公钥后保存');
++    } on FormatException {
++      _message('无法识别配置，请使用包含服务器公钥的 RustDesk 配置');
++    }
++  }
++
++  Future<void> _share() async {
++    final String data;
++    try {
++      data = _readServer().encode();
++    } on FormatException catch (e) {
++      _message(e.message);
++      return;
++    }
++    await showDialog<void>(
++      context: context,
++      builder: (context) => AlertDialog(
++        title: const Text('RustDesk 服务器配置'),
++        content: SingleChildScrollView(
++          child: Column(
++            mainAxisSize: MainAxisSize.min,
++            children: [
++              FittedBox(child: QrCodeView(data: 'config=$data', size: 260, quietZone: 4)),
++              const Text('只分享服务器地址和服务器公钥，不含设备 ID、口令或本机密钥。'),
++            ],
++          ),
++        ),
++        actions: [
++          TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭')),
++          TextButton(
++            onPressed: () async {
++              await Clipboard.setData(ClipboardData(text: data));
++              if (context.mounted) Navigator.pop(context);
++            },
++            child: const Text('复制配置'),
++          ),
++        ],
++      ),
++    );
++  }
++
++  Future<void> _save() async {
++    if (!_formKey.currentState!.validate() || _saving) return;
++    setState(() => _saving = true);
++    try {
++      final server = _readServer();
++      final old = widget.existing;
++      final peer = _peerId.text.trim().replaceAll(' ', '');
++      if (old != null &&
++          (old.serverKey != server.key || old.peerId != peer || old.server != server.host) &&
++          _password.text.isEmpty) {
++        _message('目标设备或 ID 服务器已变更，请重新输入口令');
++        return;
++      }
++      final id = widget.existing?.id ?? DateTime.now().microsecondsSinceEpoch.toString();
++      final cfg = NekoHostConfig(
++        id: id,
++        name: _name.text.trim(),
++        peerId: peer,
++        server: server.host,
++        relay: server.relay,
++        serverKey: server.key,
++        api: server.api,
++        service: old?.service ?? 'harness',
++        requireOtp: _requireOtp,
++        route: _route,
++      );
++      await ref.read(nekoHostsProvider.notifier).save(cfg, password: _password.text.isEmpty ? null : _password.text);
++      if (mounted) Navigator.of(context).pop(cfg);
++    } on FormatException catch (e) {
++      if (mounted) _message(e.message);
++    } on Object {
++      if (mounted) _message('保存失败，请检查本机安全存储');
++    } finally {
++      if (mounted) setState(() => _saving = false);
++    }
++  }
++
++  Future<void> _delete() async {
++    final existing = widget.existing;
++    if (existing == null) return;
++    await ref.read(nekoHostsProvider.notifier).remove(existing.id);
++    if (mounted) Navigator.of(context).pop();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final identity = ref.watch(nekoIdentityProvider).value;
++    final isEdit = widget.existing != null;
++    return AppPage.list(
++      title: isEdit ? '编辑 NekoTunnel 主机' : '添加 NekoTunnel 主机',
++      actions: [
++        if (isEdit)
++          IconButton(icon: const Icon(Icons.delete_outline), tooltip: '删除主机', onPressed: () => unawaited(_delete())),
++      ],
++      children: [
++        if (identity != null)
++          ExpansionTile(
++            title: Text('本机 ID  ${identity.id}'),
++            subtitle: const Text('仅在主机使用白名单或公钥绑定时需要'),
++            children: [
++              ListTile(
++                title: const Text('控制端公钥'),
++                subtitle: SelectableText(identity.publicKey),
++                trailing: IconButton(
++                  icon: const Icon(Icons.copy),
++                  tooltip: '复制控制端公钥',
++                  onPressed: () {
++                    unawaited(Clipboard.setData(ClipboardData(text: identity.publicKey)));
++                    _message('已复制本机控制端公钥');
++                  },
++                ),
++              ),
++            ],
++          ),
++        Wrap(
++          children: [
++            TextButton.icon(
++              onPressed: () => _import(),
++              icon: const Icon(Icons.content_paste),
++              label: const Text('粘贴配置'),
++            ),
++            if (Platform.isAndroid || Platform.isIOS)
++              TextButton.icon(
++                onPressed: () => _import(scan: true),
++                icon: const Icon(Icons.qr_code_scanner),
++                label: const Text('扫码'),
++              ),
++            TextButton.icon(onPressed: _share, icon: const Icon(Icons.share_outlined), label: const Text('分享服务器')),
++          ],
++        ),
++        Form(
++          key: _formKey,
++          child: Padding(
++            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
++            child: Column(
++              children: [
++                TextFormField(
++                  controller: _name,
++                  decoration: const InputDecoration(labelText: '显示名称'),
++                  validator: (v) => (v == null || v.trim().isEmpty) ? '请输入名称' : null,
++                ),
++                const SizedBox(height: 12),
++                TextFormField(
++                  controller: _peerId,
++                  decoration: const InputDecoration(labelText: 'RustDesk 设备 ID', hintText: '远程主机 ID'),
++                  validator: (v) => (v == null || v.trim().isEmpty) ? '请输入设备 ID' : null,
++                ),
++                const SizedBox(height: 12),
++                TextFormField(
++                  controller: _password,
++                  obscureText: true,
++                  decoration: InputDecoration(labelText: isEdit ? '主机口令（留空保持不变）' : '主机口令'),
++                  validator: (v) => (!isEdit && (v == null || v.isEmpty)) ? '请输入主机口令' : null,
++                ),
++                const SizedBox(height: 12),
++                TextFormField(
++                  controller: _server,
++                  decoration: const InputDecoration(labelText: 'ID / 信令服务器 (hbbs)'),
++                  validator: (v) => (v == null || v.trim().isEmpty) ? '请输入 hbbs 地址' : null,
++                ),
++                const SizedBox(height: 12),
++                TextFormField(
++                  controller: _relay,
++                  decoration: const InputDecoration(labelText: '中继服务器 (hbbr)', hintText: '留空使用 ID 服务器端口 + 1'),
++                ),
++                const SizedBox(height: 12),
++                TextFormField(
++                  controller: _api,
++                  decoration: const InputDecoration(labelText: 'API 服务器（可选，仅用于配置分享）'),
++                ),
++                const SizedBox(height: 12),
++                TextFormField(
++                  controller: _serverKey,
++                  decoration: const InputDecoration(
++                    labelText: '服务器公钥 (hbbs key)',
++                    helperText: '可从 RustDesk 导入，无需交换控制端公钥',
++                  ),
++                  validator: (v) => (v == null || v.trim().isEmpty) ? '请输入服务器公钥' : null,
++                ),
++                const SizedBox(height: 12),
++                SwitchListTile(
++                  contentPadding: EdgeInsets.zero,
++                  title: const Text('连接时输入动态验证码'),
++                  value: _requireOtp,
++                  onChanged: (v) => setState(() => _requireOtp = v),
++                ),
++                DropdownButtonFormField<String>(
++                  initialValue: _route,
++                  decoration: const InputDecoration(labelText: '连接路径'),
++                  items: const [
++                    DropdownMenuItem(value: 'auto', child: Text('自动 (QUIC 优先，自动回落中继)')),
++                    DropdownMenuItem(value: 'direct', child: Text('仅直连')),
++                    DropdownMenuItem(value: 'relay', child: Text('强制中继 (hbbr)')),
++                    DropdownMenuItem(value: 'tcp', child: Text('强制 TCP 直连')),
++                  ],
++                  onChanged: (v) => setState(() => _route = v ?? 'auto'),
++                ),
++                const SizedBox(height: 20),
++                SizedBox(
++                  width: double.infinity,
++                  child: FilledButton(
++                    onPressed: _saving ? null : () => unawaited(_save()),
++                    child: Text(_saving ? '保存中…' : '保存'),
++                  ),
++                ),
++              ],
++            ),
++          ),
++        ),
++      ],
++    );
++  }
++}
+diff --git a/app/lib/remote/neko/neko_host_link.dart b/app/lib/remote/neko/neko_host_link.dart
+new file mode 100644
+index 0000000..71a82cb
+--- /dev/null
++++ b/app/lib/remote/neko/neko_host_link.dart
+@@ -0,0 +1,208 @@
++import 'dart:async';
++
++import 'package:dsh_client/dsh_client.dart';
++
++import '../link_status.dart';
++import 'neko_ffi.dart';
++import 'neko_host_config.dart';
++
++class NekoHostLink implements HostLink {
++  NekoHostLink({required this.config, required this.loadPassword, this.takeOtp, Stream<void>? kicks}) {
++    _kickSub = kicks?.listen((_) => kick());
++  }
++
++  NekoHostConfig config;
++  final Future<String?> Function() loadPassword;
++  final String? Function()? takeOtp;
++
++  final _statusController = StreamController<HostLinkStatus>.broadcast();
++  final _clientController = StreamController<DshClient>.broadcast();
++  StreamSubscription<void>? _kickSub;
++  StreamSubscription<DshConnectionState>? _muxSub;
++  Timer? _watchdog;
++
++  HostLinkStatus _status = HostLinkStatus.idle;
++  DshClient? _client;
++  int _handle = 0;
++  bool _closed = false;
++  Future<DshClient>? _opening;
++
++  @override
++  HostLinkStatus get status => _status;
++
++  @override
++  Stream<HostLinkStatus> get statuses => _statusController.stream;
++
++  @override
++  DshClient? get currentClient => _client;
++
++  @override
++  Stream<DshClient> get clients => _clientController.stream;
++
++  void updateConfig(NekoHostConfig next) {
++    config = next;
++  }
++
++  void _emit(HostLinkStatus next) {
++    if (_closed) return;
++    _status = next;
++    _statusController.add(next);
++  }
++
++  RelayPath _mapPath(String path) => switch (path) {
++    'lan' => RelayPath.lan,
++    'quic' || 'quic6' || 'tcp-punch' => RelayPath.p2p,
++    'hbbr' => RelayPath.relay,
++    _ => RelayPath.direct,
++  };
++
++  @override
++  Future<DshClient> open() {
++    if (_closed) return Future.error(const HostLinkError(HostLinkErrorKind.tunnelFailed, '连接已关闭'));
++    if (_client != null && _status.isConnected) {
++      return Future.value(_client!);
++    }
++    return _opening ??= _connect().whenComplete(() => _opening = null);
++  }
++
++  Future<DshClient> _connect() async {
++    _teardownSession();
++    _emit(const HostLinkStatus(HostLinkPhase.connecting, step: HostLinkStep.connect, detail: 'NekoTunnel 正在连接…'));
++    try {
++      final pw = await loadPassword();
++      if (pw == null || pw.isEmpty) {
++        const err = HostLinkError(HostLinkErrorKind.authFailed, '缺少 NekoTunnel 主机密码');
++        _emit(const HostLinkStatus(HostLinkPhase.failed, error: err));
++        throw err;
++      }
++      final otp = config.requireOtp ? takeOtp?.call() : null;
++      if (config.requireOtp && otp == null) {
++        const error = HostLinkError(HostLinkErrorKind.authFailed, '请从远程主机重新输入动态验证码');
++        _emit(const HostLinkStatus(HostLinkPhase.failed, error: error));
++        throw error;
++      }
++      final idPath = await nekoIdentityPath();
++      final session = await NekoFfi.connectBridge(
++        identityPath: idPath,
++        server: config.server,
++        relay: config.relay,
++        key: config.serverKey,
++        peer: config.peerId,
++        password: pw,
++        otp: otp,
++        route: config.route,
++        service: config.service,
++      );
++      if (_closed) {
++        NekoFfi.closeBridge(session.handle);
++        throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
++      }
++      _handle = session.handle;
++      _emit(
++        HostLinkStatus(
++          HostLinkPhase.connecting,
++          step: HostLinkStep.tunnel,
++          completed: const {HostLinkStep.connect},
++          detail: '已建立 ${session.path} 隧道，正在连接 Harness…',
++        ),
++      );
++      final connection = DshConnection(session.base, httpClientFactory: session.makeClient);
++      final DshClient client;
++      try {
++        client = await DshClient.connectCarrier(DshHttpCarrier(connection));
++      } catch (_) {
++        connection.close(force: true);
++        rethrow;
++      }
++      if (_closed) {
++        await client.close();
++        _teardownSession();
++        throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
++      }
++      _client = client;
++      _muxSub = client.mux.states.listen((s) {
++        if (s == DshConnectionState.closed && !_closed) {
++          _onDisconnected('Harness 事件流断开');
++        }
++      });
++      _watchdog = Timer.periodic(const Duration(seconds: 5), (_) {
++        if (_handle > 0 && !NekoFfi.isAlive(_handle) && !_closed) {
++          _onDisconnected('NekoTunnel 会话已断开');
++        }
++      });
++      _emit(
++        HostLinkStatus(
++          HostLinkPhase.connected,
++          completed: const {HostLinkStep.connect, HostLinkStep.tunnel},
++          path: _mapPath(session.path),
++          detail: 'NekoTunnel (${session.path})',
++        ),
++      );
++      _clientController.add(client);
++      return client;
++    } on HostLinkError {
++      _teardownSession();
++      rethrow;
++    } on Object catch (e) {
++      _teardownSession();
++      final msg = e.toString();
++      final kind = msg.contains('refused') || msg.contains('password') || msg.contains('denied')
++          ? HostLinkErrorKind.authFailed
++          : HostLinkErrorKind.tunnelFailed;
++      final err = HostLinkError(
++        kind,
++        'NekoTunnel 连接失败',
++        detail: msg,
++        retryable: kind == HostLinkErrorKind.tunnelFailed,
++      );
++      _emit(HostLinkStatus(HostLinkPhase.failed, error: err));
++      throw err;
++    }
++  }
++
++  void _onDisconnected(String reason) {
++    _teardownSession();
++    _emit(
++      HostLinkStatus(
++        HostLinkPhase.failed,
++        error: HostLinkError(HostLinkErrorKind.tunnelFailed, reason, retryable: true),
++      ),
++    );
++  }
++
++  void _teardownSession() {
++    _watchdog?.cancel();
++    _watchdog = null;
++    unawaited(_muxSub?.cancel());
++    _muxSub = null;
++    final oldClient = _client;
++    _client = null;
++    if (oldClient != null) unawaited(oldClient.close());
++    final oldHandle = _handle;
++    _handle = 0;
++    if (oldHandle > 0) NekoFfi.closeBridge(oldHandle);
++  }
++
++  @override
++  void kick() {
++    if (_closed) return;
++    if (_status.phase == HostLinkPhase.failed && _status.error?.kind != HostLinkErrorKind.authFailed) {
++      unawaited(open().then<void>((_) {}, onError: (_) {}));
++    }
++  }
++
++  @override
++  void retry() {
++    if (_closed) return;
++    unawaited(open().then<void>((_) {}, onError: (_) {}));
++  }
++
++  @override
++  Future<void> close() async {
++    _closed = true;
++    await _kickSub?.cancel();
++    _teardownSession();
++    await _statusController.close();
++    await _clientController.close();
++  }
++}
+diff --git a/app/lib/remote/neko/neko_server.dart b/app/lib/remote/neko/neko_server.dart
+new file mode 100644
+index 0000000..09ecf8c
+--- /dev/null
++++ b/app/lib/remote/neko/neko_server.dart
+@@ -0,0 +1,67 @@
++import 'dart:convert';
++import 'dart:io';
++
++/// RustDesk Flutter ServerConfig. Never includes a device password or local key.
++class NekoServer {
++  NekoServer._(this.host, this.relay, this.api, this.key);
++  final String host, relay, api, key;
++
++  factory NekoServer({required String host, required String relay, required String key, String api = ''}) {
++    final id = _endpoint(host, 21116);
++    final split = id.lastIndexOf(':');
++    final relayAddress = relay.trim().isEmpty
++        ? _endpoint(id.substring(0, split), int.parse(id.substring(split + 1)) + 1)
++        : _endpoint(relay, 21117);
++    if (!RegExp(r'^[a-zA-Z0-9+/]{43}=$').hasMatch(key.trim()) || base64Encode(base64Decode(key.trim())) != key.trim()) {
++      throw const FormatException('请核对 hbbs 服务器公钥');
++    }
++    api = api.trim();
++    if (api.isNotEmpty) {
++      final u = Uri.tryParse(api);
++      if (u == null ||
++          !['http', 'https'].contains(u.scheme) ||
++          u.host.isEmpty ||
++          u.userInfo.isNotEmpty ||
++          u.hasQuery ||
++          u.hasFragment ||
++          api.contains(RegExp(r'[\s\\@]'))) {
++        throw const FormatException('请核对 API 地址');
++      }
++    }
++    return NekoServer._(id, relayAddress, api, key.trim());
++  }
++
++  static String _endpoint(String address, int port) {
++    final raw = address.trim();
++    final ip = InternetAddress.tryParse(raw);
++    if (ip?.type == InternetAddressType.IPv6 && port > 0 && port <= 65535) return '[$raw]:$port';
++    final m = RegExp(r'^([A-Za-z0-9.-]+|\[[0-9a-fA-F:.]+\])(?::([0-9]{1,5}))?$').firstMatch(raw);
++    if (m == null) throw const FormatException('请核对服务器地址');
++    final h = m[1]!;
++    if (h.startsWith('[') && InternetAddress.tryParse(h.substring(1, h.length - 1))?.type != InternetAddressType.IPv6) {
++      throw const FormatException('请核对 IPv6 地址');
++    }
++    if (m[2] != null) port = int.parse(m[2]!);
++    if (port < 1 || port > 65535) throw const FormatException('请核对端口');
++    return '$h:$port';
++  }
++
++  factory NekoServer.decode(String input) {
++    final value = input.trim().replaceFirst(RegExp('^config='), '').trim();
++    final json = value.startsWith('{') ? value : utf8.decode(base64Decode(value.split('').reversed.join()));
++    final map = jsonDecode(json);
++    if (map is! Map) throw const FormatException('配置格式错误');
++    String field(String name) {
++      final item = map[name] ?? '';
++      if (item is! String) throw const FormatException('配置字段错误');
++      return item;
++    }
++
++    return NekoServer(host: field('host'), relay: field('relay'), api: field('api'), key: field('key'));
++  }
++
++  String encode() {
++    final json = jsonEncode({'host': host, 'relay': relay, 'api': api, 'key': key});
++    return base64UrlEncode(utf8.encode(json)).split('').reversed.join();
++  }
++}
+diff --git a/app/lib/state/connection_state.dart b/app/lib/state/connection_state.dart
+index 1ce5b53..064a589 100644
+--- a/app/lib/state/connection_state.dart
++++ b/app/lib/state/connection_state.dart
+@@ -12,6 +12,8 @@ import '../remote/computer/computer_road.dart';
+ import '../remote/computer/unified_computer_link.dart';
+ import '../remote/link_status.dart';
+ import '../remote/network_watch.dart';
++import '../remote/neko/neko_host_config.dart';
++import '../remote/neko/neko_host_link.dart';
+ import '../remote/relay/relay_backend.dart';
+ import '../remote/ssh/ssh_link.dart';
+ import '../remote/ssh/ssh_transport.dart';
+@@ -377,6 +379,23 @@ final hostLinkProvider = Provider.autoDispose.family<HostLink?, HostRef>((ref, h
+         unawaited(link.close());
+       });
+       return link;
++    case HostKind.neko:
++      final key = ref.watch(nekoHostsProvider.select((s) => s.byId(host.id)?.connectionKey));
++      if (key == null) return null;
++      final config = ref.read(nekoHostsProvider).byId(host.id)!;
++      final notifier = ref.read(nekoHostsProvider.notifier);
++      final link = NekoHostLink(
++        config: config,
++        loadPassword: () => notifier.loadPassword(config.id),
++        takeOtp: () => notifier.takeOtp(config),
++        kicks: ref.read(networkKicksProvider),
++      );
++      ref.listen(nekoHostsProvider.select((s) => s.byId(host.id)), (_, next) {
++        if (next != null && next.connectionKey == link.config.connectionKey) link.updateConfig(next);
++      });
++      _observeRemoteLink(ref, link, host.kind);
++      ref.onDispose(() => unawaited(link.close()));
++      return link;
+   }
+ });
+
+@@ -438,6 +457,7 @@ final hostNameProvider = Provider.autoDispose.family<String?, HostRef>((ref, hos
+       host.isThisComputer
+           ? appL10n.computerThisComputer
+           : ref.watch(computersProvider.select((s) => s.byId(host.id)?.name)),
++    HostKind.neko => ref.watch(nekoHostsProvider.select((s) => s.byId(host.id)?.name)) ?? host.name,
+   };
+ });
+
+@@ -824,5 +844,10 @@ AsyncValue<HostConnection?> _connectionForHost(Ref ref, HostRef host) {
+       if (!known) return defaultConnection();
+       if (!host.isThisComputer && !ref.watch(computersProvider.select((s) => s.loaded))) return const AsyncLoading();
+       return ref.watch(remoteConnectionProvider(host));
++    case HostKind.neko:
++      final known = ref.watch(nekoHostsProvider.select((s) => !s.loaded || s.byId(host.id) != null));
++      if (!known) return defaultConnection();
++      if (!ref.watch(nekoHostsProvider.select((s) => s.loaded))) return const AsyncLoading();
++      return ref.watch(remoteConnectionProvider(host));
+   }
+ }
+diff --git a/app/lib/state/hive_state.dart b/app/lib/state/hive_state.dart
+index 0d53dc8..6edff5e 100644
+--- a/app/lib/state/hive_state.dart
++++ b/app/lib/state/hive_state.dart
+@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
+ import '../desktop/platform.dart';
+ import '../desktop/this_computer.dart';
+ import '../l10n/l10n.dart';
++import '../remote/neko/mode.dart' show nekoPeerProvider;
+ import 'agent_backend_state.dart' show agentBackendsRefreshProvider;
+ import 'agent_host_state.dart' show agentHostProvider;
+ import 'agent_settings_state.dart';
+@@ -360,6 +361,10 @@ List<HiveSource> _hiveSources(Ref ref, {required bool across}) {
+   }
+
+   final active = ref.watch(activeHostProvider), connection = ref.watch(activeConnectionProvider).value;
++  // A tunnel window has no local desktop Host or other paired computers.
++  if (ref.watch(nekoPeerProvider) != null) {
++    return [if (connection != null) source(active, connection, phone: false)];
++  }
+   if (active.kind == HostKind.ssh && connection != null && ref.exists(agentHostProvider(active))) {
+     ref.listen(agentHostProvider(active).select((v) => v.on || v.service != null), (_, next) {
+       if (next && !ref.read(_observedSshAgentHostsProvider).contains(active.id)) {
+diff --git a/app/lib/state/hosts_state.dart b/app/lib/state/hosts_state.dart
+index 94acf5d..b798ebc 100644
+--- a/app/lib/state/hosts_state.dart
++++ b/app/lib/state/hosts_state.dart
+@@ -27,7 +27,7 @@ export '../remote/ssh/ssh_host_config.dart';
+
+ /// The kinds of host the app can talk to: this phone's engine, an SSH or relay (DSH Remote) computer, or
+ /// a computer with an agent host of its own, this one or one paired through its gateway.
+-enum HostKind { local, ssh, relay, computer }
++enum HostKind { local, ssh, relay, computer, neko }
+
+ /// Identifies a host: the on-device engine, a saved SSH host, a relay
+ /// (ds-harness-remote) device, or a computer (`this`, or a paired one by its key hash). Equality is by kind + id; [name] is only a
+@@ -43,6 +43,8 @@ class HostRef {
+
+   const HostRef.computer(String id) : this._(HostKind.computer, id);
+
++  const HostRef.neko(String id, {String? name}) : this._(HostKind.neko, id, name);
++
+   /// The computer the app runs on (desktop).
+   static const thisComputer = HostRef.computer('this');
+
+@@ -69,6 +71,7 @@ class HostRef {
+         'ssh' => HostRef.ssh(id),
+         'relay' => HostRef.relay(id, name: name is String ? name : null),
+         'computer' => HostRef.computer(id),
++        'neko' => HostRef.neko(id, name: name is String ? name : null),
+         _ => fallback,
+       };
+     } catch (_) {
+@@ -92,6 +95,7 @@ String hostLabel(HostKind kind, String? name) => switch (kind) {
+   HostKind.ssh => '${_short(name ?? appL10n.stateSshHost)} · SSH',
+   HostKind.relay => appL10n.stateHostRemoteLabel(_short(name ?? appL10n.commonRemoteHost)),
+   HostKind.computer => _short(name ?? appL10n.commonRemoteHost),
++  HostKind.neko => '${_short(name ?? 'NekoTunnel')} · Neko',
+ };
+
+ String _short(String name) {
+diff --git a/app/lib/state/notify_state.dart b/app/lib/state/notify_state.dart
+index 77b2061..00c9bf4 100644
+--- a/app/lib/state/notify_state.dart
++++ b/app/lib/state/notify_state.dart
+@@ -555,6 +555,7 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
+       HostKind.ssh => HostRef.ssh(id),
+       HostKind.relay => HostRef.relay(id, name: active.id == id ? active.name : null),
+       HostKind.computer => HostRef.computer(id),
++      HostKind.neko => HostRef.neko(id, name: active.id == id ? active.name : null),
+     };
+   }
+
+diff --git a/app/lib/state/read_list_identity.dart b/app/lib/state/read_list_identity.dart
+index 4883497..6e5bca6 100644
+--- a/app/lib/state/read_list_identity.dart
++++ b/app/lib/state/read_list_identity.dart
+@@ -186,6 +186,7 @@ final readListIdentityProvider = Provider<ReadListIdentity?>((ref) {
+         epoch,
+       ]);
+     case HostKind.computer:
++    case HostKind.neko:
+       // Nothing here vouches for who the lists belong to; they are read afresh.
+       return null;
+     case HostKind.ssh:
+diff --git a/app/lib/ui/plugins/islands/island_gate.dart b/app/lib/ui/plugins/islands/island_gate.dart
+index 8123082..701ffba 100644
+--- a/app/lib/ui/plugins/islands/island_gate.dart
++++ b/app/lib/ui/plugins/islands/island_gate.dart
+@@ -42,7 +42,7 @@ bool islandHostAllowed(
+   RouteGuard probed = RouteGuard.unknown,
+   bool override = false,
+ }) => switch (kind) {
+-  HostKind.relay || HostKind.computer => false,
++  HostKind.relay || HostKind.computer || HostKind.neko => false,
+   HostKind.ssh => true,
+   HostKind.local => override || (reported == true && probed == RouteGuard.present),
+ };
+@@ -142,7 +142,7 @@ final islandHostUrlProvider = Provider.autoDispose.family<Uri?, HostRef>((ref, h
+       final token = link is SshHostLink ? link.endpoint?.token : null;
+       if (port == null || token == null) return null;
+       return islandLaunchUri('http://127.0.0.1:$port', token);
+-    case HostKind.relay || HostKind.computer:
++    case HostKind.relay || HostKind.computer || HostKind.neko:
+       return null;
+   }
+ });
+diff --git a/app/lib/ui/remote/host_status.dart b/app/lib/ui/remote/host_status.dart
+index 35ccd09..de603c1 100644
+--- a/app/lib/ui/remote/host_status.dart
++++ b/app/lib/ui/remote/host_status.dart
+@@ -50,12 +50,12 @@ HostStatusView watchHostStatus(WidgetRef ref, HostRef host, {bool showRelayPath
+ IconData hostKindIcon(HostKind kind) => switch (kind) {
+   HostKind.local => AppIcons.thisPhone,
+   HostKind.ssh => AppIcons.sshHost,
+-  HostKind.relay || HostKind.computer => AppIcons.computer,
++  HostKind.relay || HostKind.computer || HostKind.neko => AppIcons.computer,
+ };
+
+ /// Identity tint per kind (one of the 8 fixed pairs), so rows read as a set.
+ int hostKindTint(HostKind kind) => switch (kind) {
+   HostKind.local => 0,
+   HostKind.ssh => 6,
+-  HostKind.relay || HostKind.computer => 1,
++  HostKind.relay || HostKind.computer || HostKind.neko => 1,
+ };
+diff --git a/app/lib/ui/remote/remote_screen.dart b/app/lib/ui/remote/remote_screen.dart
+index 1e81b5b..ffa822c 100644
+--- a/app/lib/ui/remote/remote_screen.dart
++++ b/app/lib/ui/remote/remote_screen.dart
+@@ -6,6 +6,9 @@ import 'package:flutter/services.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+ import '../../l10n/l10n.dart';
++import '../../remote/neko/neko_ffi.dart';
++import '../../remote/neko/neko_host_config.dart';
++import '../../remote/neko/neko_host_form.dart';
+ import '../../remote/relay/relay_backend.dart';
+ import '../../runtime/local_footprint.dart';
+ import '../../runtime/runtime_state.dart';
+@@ -84,6 +87,34 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
+   }
+
+   Future<void> _use(HostRef host) async {
++    if (host.kind == HostKind.neko) {
++      final config = ref.read(nekoHostsProvider).byId(host.id);
++      final active = ref.read(activeHostProvider) == host;
++      if (config != null && config.requireOtp &&
++          (!active || ref.read(hostLinkStatusProvider(host)).value?.phase == HostLinkPhase.failed)) {
++        String value = '';
++        final code = await showDialog<String>(
++          context: context,
++          builder: (context) => AlertDialog(
++            title: Text('动态验证码 · ${config.peerId}'),
++            content: TextField(
++              autofocus: true,
++              keyboardType: TextInputType.number,
++              maxLength: 6,
++              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
++              onChanged: (text) => value = text,
++              onSubmitted: (text) { if (text.length == 6) Navigator.pop(context, text); },
++            ),
++            actions: [
++              TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
++              TextButton(onPressed: () { if (value.length == 6) Navigator.pop(context, value); }, child: const Text('连接')),
++            ],
++          ),
++        );
++        if (code == null || !mounted) return;
++        ref.read(nekoHostsProvider.notifier).supplyOtp(config, code);
++      }
++    }
+     final navigator = Navigator.of(context);
+     if (ref.read(activeHostProvider) == host) {
+       // Tapping the active host after a failure: confirm trust if that was
+@@ -235,6 +266,18 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
+             onRemove: (h) => unawaited(_removeRelayHost(h)),
+           ),
+         _ComputersSection(onUse: (h) => unawaited(_use(h))),
++        _NekoHostsSection(
++          active: active,
++          onUse: (h) => unawaited(_use(h)),
++          onAdd: () async {
++            final saved = await Navigator.of(context)
++                .push<NekoHostConfig>(MaterialPageRoute(builder: (_) => const NekoHostFormPage()));
++            if (saved != null && mounted) {
++              await _use(HostRef.neko(saved.id, name: saved.name));
++            }
++          },
++          onEdit: (cfg) => push(NekoHostFormPage(existing: cfg)),
++        ),
+         SettingsSection(
+           title: l10n.remoteSshHosts,
+           footer: Text(l10n.remoteSshRequirements),
+@@ -1222,3 +1265,81 @@ class _RelayRow extends ConsumerWidget {
+     );
+   }
+ }
++
++class _NekoHostsSection extends ConsumerWidget {
++  const _NekoHostsSection({
++    required this.active,
++    required this.onUse,
++    required this.onAdd,
++    required this.onEdit,
++  });
++
++  final HostRef active;
++  final void Function(HostRef) onUse;
++  final VoidCallback onAdd;
++  final void Function(NekoHostConfig) onEdit;
++
++  @override
++  Widget build(BuildContext context, WidgetRef ref) {
++    final hosts = ref.watch(nekoHostsProvider.select((s) => s.hosts));
++    final identity = ref.watch(nekoIdentityProvider).value;
++    final available = NekoFfi.isAvailable;
++    final scheme = Theme.of(context).colorScheme;
++    return SettingsSection(
++      title: 'NekoTunnel (RustDesk 跨网隧道)',
++      footer: Text(
++        available
++            ? '通过 RustDesk ID 直连或中继到远端 Harness，免 SSH 与公网端口。'
++            : '当前运行环境未找到 nekotunnel 动态库（nekotunnel.dll / libnekotunnel.so）。',
++      ),
++      children: [
++        if (identity != null)
++          SettingsTile(
++            key: const ValueKey('neko-copy-pubkey'),
++            icon: AppIcons.copy,
++            tinted: false,
++            title: '本机 ID  ${identity.id}',
++            subtitle: '点按复制控制端公钥（可选绑定）',
++            onTap: () {
++              Clipboard.setData(ClipboardData(text: identity.publicKey));
++              ScaffoldMessenger.of(context).showSnackBar(
++                const SnackBar(content: Text('已复制本机 NekoTunnel 公钥')),
++              );
++            },
++          ),
++        for (final h in hosts)
++          SettingsTile(
++            key: ValueKey('neko-host-${h.id}'),
++            icon: hostKindIcon(HostKind.neko),
++            title: h.name,
++            subtitle: 'ID: ${h.peerId} · ${h.route}',
++            onTap: available ? () => onUse(HostRef.neko(h.id, name: h.name)) : null,
++            trailing: Row(
++              mainAxisSize: MainAxisSize.min,
++              children: [
++                if (active == HostRef.neko(h.id))
++                  Padding(
++                    padding: const EdgeInsets.only(right: 4),
++                    child: Icon(AppIcons.selected, size: 20, color: scheme.primary),
++                  ),
++                IconButton(
++                  tooltip: '编辑',
++                  icon: const Icon(Icons.edit_outlined, size: 19),
++                  onPressed: () => onEdit(h),
++                ),
++              ],
++            ),
++            chevron: false,
++          ),
++        SettingsTile(
++          key: const ValueKey('neko-add-host'),
++          icon: AppIcons.add,
++          tinted: false,
++          title: '添加 NekoTunnel 主机',
++          subtitle: hosts.isEmpty ? '粘贴或扫码导入 RustDesk 服务器配置' : null,
++          onTap: onAdd,
++        ),
++      ],
++    );
++  }
++}
+diff --git a/app/lib/ui/settings/settings_screen.dart b/app/lib/ui/settings/settings_screen.dart
+index b016c03..88c9550 100644
+--- a/app/lib/ui/settings/settings_screen.dart
++++ b/app/lib/ui/settings/settings_screen.dart
+@@ -7,6 +7,7 @@ import '../../desktop/platform.dart';
+ import '../../desktop/ui/desktop_bits.dart';
+ import '../../desktop/ui/desktop_layout_state.dart' show desktopFirstRunDoneProvider;
+ import '../../desktop/window.dart';
++import '../../remote/neko/mode.dart';
+ import '../../l10n/l10n.dart';
+ import '../../runtime/local_footprint.dart';
+ import '../../runtime/runtime_state.dart';
+@@ -309,7 +310,7 @@ class SettingsScreen extends ConsumerWidget {
+             if (!desktop) const NotificationSettingsTile(tint: SettingsHues.general),
+             if (!desktop) const VoiceSettingsTile(tint: SettingsHues.general),
+             const PerformanceSettingsTile(tint: SettingsHues.general),
+-            if (desktop) ...[
++            if (desktop && ref.watch(nekoPeerProvider) == null) ...[
+               ValueListenableBuilder<bool>(
+                 valueListenable: DesktopWindow.instance.autoStart,
+                 builder: (context, autoStart, _) => SettingsSwitchTile(
+diff --git a/app/lib/ui/shell/home_shell.dart b/app/lib/ui/shell/home_shell.dart
+index 33368fc..0b3ad39 100644
+--- a/app/lib/ui/shell/home_shell.dart
++++ b/app/lib/ui/shell/home_shell.dart
+@@ -16,6 +16,7 @@ import '../../desktop/ui/desktop_frame.dart';
+ import '../../links/app_links.dart';
+ import '../../pets/overlay_channel.dart' show petOverlayChannelProvider;
+ import '../../pets/pet_overlay_bridge.dart';
++import '../../remote/neko/mode.dart';
+ import '../../state/adaptive_layout_state.dart';
+ import '../../state/android_features.dart';
+ import '../../state/drawer_view_state.dart' show drawerSelectionProvider;
+@@ -317,7 +318,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
+       ],
+     ],
+     // Daily update check + install resume (draws nothing).
+-    const UpdateLaunchCheck(),
++    if (ref.watch(nekoPeerProvider) == null) const UpdateLaunchCheck(),
+     // The voice model chosen during setup: download, resume, ready / failed notices (draws nothing).
+     const VoiceModelHost(),
+     // 公测版: once in a while, an invitation to star the project (draws nothing).
+diff --git a/app/lib/ui/web/dsh_web_launcher.dart b/app/lib/ui/web/dsh_web_launcher.dart
+index 389f91c..5a0b78a 100644
+--- a/app/lib/ui/web/dsh_web_launcher.dart
++++ b/app/lib/ui/web/dsh_web_launcher.dart
+@@ -61,6 +61,7 @@ final dshWebAccessProvider = Provider.autoDispose<DshWebAccess>((ref) {
+     case HostKind.local:
+       return const LocalDshWeb();
+     case HostKind.computer:
++    case HostKind.neko:
+       return NoDshWeb(appL10n.webConnectHostFirst(ref.watch(hostNameProvider(host)) ?? appL10n.commonRemoteHost));
+     case HostKind.relay:
+       final os = ref.watch(operatingSystemProvider);
+diff --git a/app/test/hive/neko_hive_test.dart b/app/test/hive/neko_hive_test.dart
+new file mode 100644
+index 0000000..00ee8d9
+--- /dev/null
++++ b/app/test/hive/neko_hive_test.dart
+@@ -0,0 +1,22 @@
++import 'package:dsh_app/remote/neko/mode.dart';
++import 'package:dsh_app/state/connection_state.dart';
++import 'package:dsh_app/state/hive_state.dart';
++import 'package:dsh_app/state/hosts_state.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++void main() {
++  test('a connecting tunnel window never falls back to the local Hive', () {
++    final scope = ProviderContainer(
++      overrides: [
++        nekoPeerProvider.overrideWithValue('sample'),
++        activeHostProvider.overrideWithBuild((ref, notifier) => const HostRef.computer('neko-sample')),
++        activeConnectionProvider.overrideWithValue(const AsyncLoading<HostConnection?>()),
++      ],
++    );
++    addTearDown(scope.dispose);
++    expect(scope.read(hiveSourcesProvider), isEmpty);
++    expect(scope.read(hiveProvider).rooms, isEmpty);
++    expect(scope.read(hiveNearProvider).rooms, isEmpty);
++  });
++}
 diff --git a/app/tool/neko_probe.dart b/app/tool/neko_probe.dart
 new file mode 100644
-index 0000000000000000000000000000000000000000..292c857d5f6491aeac4f655a40688acbd1cc4161
+index 0000000..292c857
 --- /dev/null
 +++ b/app/tool/neko_probe.dart
 @@ -0,0 +1,47 @@
@@ -304,12 +1817,75 @@ index 0000000000000000000000000000000000000000..292c857d5f6491aeac4f655a40688acb
 +    await client.close();
 +  }
 +}
+diff --git a/app/tool/neko_transport_check.dart b/app/tool/neko_transport_check.dart
+new file mode 100644
+index 0000000..d11336d
+--- /dev/null
++++ b/app/tool/neko_transport_check.dart
+@@ -0,0 +1,57 @@
++// Local only. No device identity, remote connection or model is required.
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:dsh_app/remote/neko/neko_ffi.dart';
++import 'package:dsh_app/remote/neko/neko_server.dart';
++import 'package:dsh_client/dsh_client.dart';
++
++Future<void> main() async {
++  final key = base64Encode(List.filled(32, 5));
++  final settings = NekoServer.decode(
++    jsonEncode({'host': '[2001:db8::5]:24116', 'api': 'https://api.example.org', 'key': key}),
++  );
++  final text = settings.encode();
++  final parsed = NekoServer.decode('config=$text');
++  if (parsed.relay != '[2001:db8::5]:24117' || parsed.key != key || parsed.api != 'https://api.example.org')
++    throw StateError('server settings');
++  final token = List.generate(32, (i) => i);
++  final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
++  final session = NekoBridgeSession(handle: 0, port: listener.port, token: token, path: 'quic6');
++  final client = DshConnection(session.base, httpClientFactory: session.makeClient);
++  final seen = <String>[];
++  final sub = listener.listen((socket) async {
++    final request = <int>[];
++    await for (final bytes in socket) {
++      request.addAll(bytes);
++      if (request.length < 32) continue;
++      final headers = latin1.decode(request.skip(32).toList());
++      if (!headers.contains('\r\n\r\n')) continue;
++      for (int i = 0; i < 32; i++) {
++        if (request[i] != token[i]) throw StateError('invalid local preface');
++      }
++      seen.add(headers.split(' ')[1]);
++      final status = headers.startsWith('GET /ws ') ? '401 Unauthorized' : '200 OK';
++      socket.write('HTTP/1.1 $status\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok');
++      await socket.flush();
++      await socket.close();
++      return;
++    }
++  });
++  try {
++    await client.get('/rpc');
++    await client.getBounded('/attachment', maxBytes: 8);
++    try {
++      await client.connectWebSocket('/ws');
++      throw StateError('accepted refused websocket');
++    } on DshHttpException catch (e) {
++      if (e.statusCode != 401) rethrow;
++    }
++    if (seen.join(',') != '/rpc,/attachment,/ws') throw StateError('missing request');
++    stdout.writeln('PASS RustDesk config, local socket authentication, HTTP, attachments and WebSocket handshake');
++  } finally {
++    client.close(force: true);
++    await sub.cancel();
++    await listener.close();
++  }
++}
 diff --git a/app/tool/neko_window_probe.dart b/app/tool/neko_window_probe.dart
 new file mode 100644
-index 0000000000000000000000000000000000000000..1245898884844cc2bc31ab9c769d1e3bf6815488
+index 0000000..1d2752f
 --- /dev/null
 +++ b/app/tool/neko_window_probe.dart
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,155 @@
 +// Build separately with flutter build windows --debug --target tool/neko_window_probe.dart
 +// Exercises the actual application entry, native plugins and desktop ProviderScope.
 +import 'dart:async';
@@ -368,12 +1944,28 @@ index 0000000000000000000000000000000000000000..1245898884844cc2bc31ab9c769d1e3b
 +      if (!active.id.startsWith('neko-') || connection.hostId != active.id || connection.isLocal) {
 +        throw StateError('not on the NekoTunnel host');
 +      }
-+      final sessions = await connection.client.listSessions();
++      report('connected, reading sessions');
++      final sessions = await connection.client.listSessions().timeout(const Duration(seconds: 25));
 +      report('remote ready: ${sessions.length} sessions');
-+      if (Platform.environment['NEKO_SANDBOX_TASK'] == 'square') {
-+        final id = sessions.singleWhere((s) => s.cwd == '/work' && !s.running).sessionId;
++      final task = Platform.environment['NEKO_SANDBOX_TASK'];
++      if (task == 'square' || task == 'readback') {
++        final id = sessions.singleWhere((s) => s.cwd == '/work' && !s.running && !s.blank).sessionId;
 +        scope.read(currentSessionProvider.notifier).select(id);
-+        await testHandoff(connection.client, id, report);
++        if (task == 'square') {
++          await testHandoff(connection.client, id, report);
++        } else {
++          final snap = await connection.client
++              .watch(id)
++              .where((e) => e is SessionSnapshotEvent)
++              .cast<SessionSnapshotEvent>()
++              .first
++              .timeout(const Duration(seconds: 15));
++          final replies = snap.events.whereType<AssistantMessageEvent>().map((e) => jsonEncode(e.data)).join();
++          if (!replies.contains('DOUBLE_OK') || !replies.contains('SQUARE_OK')) {
++            throw StateError('missing completed sample turns');
++          }
++          report('PASS both replies after reopening the remote session');
++        }
 +      }
 +      await Future<void>.delayed(const Duration(seconds: 3));
 +      if (errors > 0) throw StateError('widget error');
@@ -450,16 +2042,65 @@ index 0000000000000000000000000000000000000000..1245898884844cc2bc31ab9c769d1e3b
 +  }
 +}
 diff --git a/docs/architecture.md b/docs/architecture.md
-index 07bb37161ff109cb56b5a1db7eca5d507bbfd8ca..440dbdbfbbe8e93be71f3bd1b438caac8234158b 100644
+index 07bb371..f328424 100644
 --- a/docs/architecture.md
 +++ b/docs/architecture.md
-@@ -1,5 +1,9 @@
+@@ -1,5 +1,17 @@
  # dsh-Go 架构与代码地图
- 
-+## NekoTunnel 桌面接入
+
++## NekoTunnel 接入
++
++独立版从“远程主机”选择 HostKind.neko。app/lib/remote/neko 下的 neko_host_form.dart 和 neko_server.dart 处理 RustDesk 服务器配置，neko_host_config.dart 只将主机参数写入偏好设置，口令单独进入 SecureSecretStore。动态验证码只供一次连接使用。neko_host_link.dart 用 neko_ffi.dart 开启命名服务，通过 DshHttpCarrier 复用会话与事件 UI。packages/dsh_client/lib/src/connection.dart 的 httpClientFactory 同时应用于普通请求、附件和 WebSocket。每条本机连接先提交动态库返回的临时凭据，网络中断后不重发变更操作。离线检查见 app/tool/neko_transport_check.dart。
++
++### 启动器配套版本
++
++隧道窗口的 Hive 仅使用当前远端会话，不启动本机 Host，也不连接其他已配对的电脑。窗口探针的 readback 模式仅检查样例会话中已有的两轮回复。
++
++Windows 配套包使用 `--dart-define=NEKO_TUNNEL_ONLY=true` 构建。必须从已登录的启动器打开。隧道窗口关闭即退出，跳过托盘、自动更新检查和本机开机启动设置，避免复用过期连接。普通安装包仍可独立运行。
 +
 +桌面启动器只向新进程传递一次本地访问能力 `NEKO_BRIDGE`。入口 `app/lib/main.dart` 在启动本地引擎之前选择 `app/lib/remote/neko/desktop.dart`。该窗口通过 `bridge.dart` 将受限回环连接交给 `DshHttpCarrier`，沿用原有会话、事件和终端 API。`mode.dart` 为侧栏提供已选设备和连接状态。启动参数没有该能力时，原本的主机和配对路径不变。联调用 `app/tool/neko_probe.dart` 与 `app/tool/neko_window_probe.dart`。
 +
  > 源码与测试是唯一事实源；本文与源码冲突时以源码为准。本文仅记录跨端通用结构，不写易过期的数量统计或私有环境假设。
- 
+
  ## 给 AI Agent 的读图与改码导航协议
+diff --git a/packages/dsh_client/lib/src/connection.dart b/packages/dsh_client/lib/src/connection.dart
+index 05441be..07bbda3 100644
+--- a/packages/dsh_client/lib/src/connection.dart
++++ b/packages/dsh_client/lib/src/connection.dart
+@@ -208,13 +208,16 @@ class DshConnection {
+     this.hostHeader,
+     this.cookie,
+     HttpClient? httpClient,
++    HttpClient Function()? httpClientFactory,
+     this.connectTimeout = const Duration(seconds: 10),
+     this.requestTimeout = const Duration(seconds: 120),
+     DshTracer? tracer,
+   }) : baseUri = _normalizeBase(baseUri),
+-       _http = httpClient ?? HttpClient(),
++       assert(httpClient == null || httpClientFactory == null),
++       _httpClientFactory = httpClientFactory,
++       _http = httpClient ?? httpClientFactory?.call() ?? HttpClient(),
+        _ownsClient = httpClient == null,
+-       _usesDefaultHttp = httpClient == null && HttpOverrides.current == null,
++       _usesDefaultHttp = httpClient == null && httpClientFactory == null && HttpOverrides.current == null,
+        _tracer = tracer {
+     if (_ownsClient) {
+       _http
+@@ -275,6 +278,8 @@ class DshConnection {
+   /// Current session cookie; set by [login] or restored from storage.
+   DshCookie? cookie;
+
++  // Bounded reads use disposable clients. They need the same transport as RPC.
++  final HttpClient Function()? _httpClientFactory;
+   final HttpClient _http;
+   final bool _ownsClient;
+   final bool _usesDefaultHttp;
+@@ -523,7 +528,7 @@ class DshConnection {
+   }) async {
+     if (maxBytes < 1) throw ArgumentError.value(maxBytes, 'maxBytes');
+     if (abort?.isAborted == true) throw const DshClosedException('HTTP request cancelled');
+-    final http = HttpClient()
++    final http = (_httpClientFactory?.call() ?? HttpClient())
+       ..connectionTimeout = connectTimeout
+       ..autoUncompress = autoUncompress;
+     final unsubscribe = abort?._listen(() => http.close(force: true));

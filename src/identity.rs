@@ -27,12 +27,31 @@ const EXT: u32 = 31001;
 #[path = "identity_tests.rs"]
 mod tests;
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Allowlist {
+    pub enabled: bool,
+    pub ids: BTreeMap<String, Option<String>>,
+}
+impl Allowlist {
+    // Classic LoginRequest carries a claimed ID, never a proven controller key.
+    pub fn permits(&self, id: &str, verified_key: Option<&str>) -> bool {
+        !self.enabled
+            || match self.ids.get(id) {
+                Some(None) => true,
+                Some(Some(pin)) => Some(pin.as_str()) == verified_key,
+                None => false,
+            }
+    }
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub id: String,
     pub server: String,
     pub relay: String,
+    #[serde(default)]
+    pub api_server: Option<String>,
     pub key: String,
     pub uuid: String,
     secret: String,
@@ -43,9 +62,15 @@ pub struct Config {
     pub services: BTreeMap<String, String>,
     pub grants: BTreeMap<String, Vec<String>>,
     #[serde(default)]
+    pub allowlist: Allowlist,
+    #[serde(default)]
     pub legacy_files: Option<PathBuf>,
     #[serde(default)]
     pub legacy_terminal: bool,
+    #[serde(default)]
+    pub legacy_port_forward: bool,
+    #[serde(default)]
+    pub auth_mode: crate::approval::AuthMode,
 }
 
 pub fn password() -> Result<String> {
@@ -60,7 +85,14 @@ pub fn password() -> Result<String> {
 fn sk(c: &Config) -> Result<sign::SecretKey> {
     sign::SecretKey::from_slice(&B64.decode(&c.secret)?).context("invalid secret key")
 }
-pub fn create(path: &Path, server: String, relay: String, key: String, host: bool) -> Result<()> {
+pub fn create(
+    path: &Path,
+    server: String,
+    relay: String,
+    api_server: Option<String>,
+    key: String,
+    host: bool,
+) -> Result<()> {
     let (_, secret) = sign::gen_keypair();
     let salt = uuid::Uuid::new_v4().simple().to_string();
     let verifier = if host {
@@ -74,6 +106,7 @@ pub fn create(path: &Path, server: String, relay: String, key: String, host: boo
         id: (1000000000 + hbb_common::rand::random::<u32>() % 1000000000).to_string(),
         server,
         relay,
+        api_server,
         key,
         uuid: uuid::Uuid::new_v4().to_string(),
         secret: B64.encode(secret.0),
@@ -82,8 +115,11 @@ pub fn create(path: &Path, server: String, relay: String, key: String, host: boo
         totp: None,
         services: BTreeMap::new(),
         grants: BTreeMap::new(),
+        allowlist: Allowlist::default(),
         legacy_files: None,
         legacy_terminal: false,
+        legacy_port_forward: false,
+        auth_mode: Default::default(),
     };
     c.validate()?;
     let mut opts = fs::OpenOptions::new();
@@ -128,7 +164,10 @@ impl Config {
             "bad verifier"
         );
         ensure!(
-            cfg!(target_os = "linux") || (!self.legacy_terminal && self.legacy_files.is_none()),
+            cfg!(target_os = "linux")
+                || (!self.legacy_terminal
+                    && !self.legacy_port_forward
+                    && self.legacy_files.is_none()),
             "legacy services require Linux"
         );
         if let Some(path) = &self.legacy_files {
@@ -154,13 +193,35 @@ impl Config {
                 "only local neko- pipes are supported"
             );
         }
-        for (key, names) in &self.grants {
+        ensure!(
+            !self.allowlist.enabled || !self.allowlist.ids.is_empty(),
+            "add an ID before enabling, or disable before removing the last ID"
+        );
+        for (id, pin) in &self.allowlist.ids {
             ensure!(
-                B64.decode(key)?.len() == 32,
-                "expected a controller public key"
+                (6..=64).contains(&id.len())
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+                "invalid controller ID"
             );
+            if let Some(key) = pin {
+                ensure!(
+                    B64.decode(key)?.len() == 32,
+                    "invalid controller public key"
+                )
+            }
+        }
+        for (key, names) in &self.grants {
+            if key != "*" {
+                ensure!(
+                    B64.decode(key)?.len() == 32,
+                    "expected a controller public key or *"
+                );
+            }
             ensure!(
-                !names.is_empty() && names.iter().all(|name| self.services.contains_key(name)),
+                (key != "*" || !names.is_empty())
+                    && names.iter().all(|name| self.services.contains_key(name)),
                 "grant names must reference registered services"
             );
         }
@@ -174,6 +235,13 @@ impl Config {
                 Secret::Encoded(secret.clone()).to_bytes()?,
             )?;
         }
+        Ok(())
+    }
+    pub fn set_password(&mut self, pass: &str) -> Result<()> {
+        ensure!(self.can_serve(), "expected a host config");
+        ensure!(pass.len() >= 12, "use at least 12 characters");
+        self.salt = uuid::Uuid::new_v4().simple().to_string();
+        self.verifier = B64.encode(h1(pass, &self.salt));
         Ok(())
     }
     pub fn store(&self, path: &Path) -> Result<()> {
@@ -217,17 +285,57 @@ impl Config {
             && self.secret == next.secret
             && self.server == next.server
             && self.relay == next.relay
+            && self.api_server == next.api_server
             && self.key == next.key
     }
     pub fn can_serve(&self) -> bool {
         !self.verifier.is_empty()
     }
+    pub fn ensure_client_identity(path: &Path) -> Result<(String, String)> {
+        // The settings page and the connection isolate can both run on first use.
+        static INIT: Mutex<()> = Mutex::new(());
+        let _guard = INIT
+            .lock()
+            .map_err(|_| anyhow::anyhow!("identity lock unavailable"))?;
+        if path.try_exists()? {
+            let c = Self::load(path)?;
+            return Ok((c.id.clone(), B64.encode(c.pk()?.0)));
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let (_, secret) = sign::gen_keypair();
+        let c = Config {
+            id: (1000000000 + hbb_common::rand::random::<u32>() % 1000000000).to_string(),
+            server: "default".into(),
+            relay: "default".into(),
+            api_server: Some(String::new()),
+            key: B64.encode([0u8; 32]),
+            uuid: uuid::Uuid::new_v4().to_string(),
+            secret: B64.encode(secret.0),
+            salt: uuid::Uuid::new_v4().simple().to_string(),
+            verifier: String::new(),
+            totp: None,
+            services: BTreeMap::new(),
+            grants: BTreeMap::new(),
+            allowlist: Allowlist::default(),
+            legacy_files: None,
+            legacy_terminal: false,
+            legacy_port_forward: false,
+            auth_mode: Default::default(),
+        };
+        c.store(path)?;
+        Ok((c.id.clone(), B64.encode(c.pk()?.0)))
+    }
+    fn granted(&self, key: &str) -> &[String] {
+        self.grants
+            .get(key)
+            .or_else(|| self.grants.get("*"))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
     pub fn allowed(&self, key: &str, name: &str) -> bool {
-        self.services.contains_key(name)
-            && self
-                .grants
-                .get(key)
-                .is_some_and(|v| v.iter().any(|s| s == name))
+        self.services.contains_key(name) && self.granted(key).iter().any(|s| s == name)
     }
 }
 pub fn valid_service(name: &str) -> bool {
@@ -271,16 +379,31 @@ fn proof(h: &[u8], challenge: &str) -> [u8; 32] {
 }
 #[derive(Serialize, Deserialize)]
 struct Auth {
+    // Additional proof lets older v1 hosts keep verifying the original transcript.
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    id_signature: String,
     key: String,
     signature: String,
     response: String,
     otp: Option<String>,
     #[serde(default)]
     baseline: bool,
+    #[serde(default)]
+    manual_approve: bool,
 }
 // The client's long-term key signs the live exchange, not a reusable ID.
 fn binding(host: &[u8], client: &[u8], challenge: &str) -> Vec<u8> {
     [V1, host, client, challenge.as_bytes()].concat()
+}
+fn id_binding(transcript: &[u8], id: &str) -> Vec<u8> {
+    [
+        b"nekotunnel/controller-id/v1\0".as_slice(),
+        transcript,
+        id.as_bytes(),
+    ]
+    .concat()
 }
 pub async fn dial(
     w: &mut Wire,
@@ -333,13 +456,25 @@ pub async fn dial(
         hash.challenge.len() >= 32 && !hash.salt.is_empty(),
         "invalid challenge"
     );
-    let sig = sign::sign_detached(&binding(&peer.pk, &a.0, &hash.challenge), &sk(c)?);
+    let transcript = binding(&peer.pk, &a.0, &hash.challenge);
+    let secret = sk(c)?;
+    let sig = sign::sign_detached(&transcript, &secret);
+    let manual_approve = pass.is_empty();
+    let response = if manual_approve {
+        String::new()
+    } else {
+        B64.encode(proof(&h1(pass, &hash.salt), &hash.challenge))
+    };
     let login = Auth {
+        id: c.id.clone(),
+        id_signature: B64
+            .encode(sign::sign_detached(&id_binding(&transcript, &c.id), &secret).to_bytes()),
         key: B64.encode(c.pk()?.0),
         signature: B64.encode(sig.to_bytes()),
-        response: B64.encode(proof(&h1(pass, &hash.salt), &hash.challenge)),
+        response,
         otp,
         baseline,
+        manual_approve,
     };
     w.send_raw(serde_json::to_vec(&login)?).await?;
     ensure!(packet(w).await? == V1, "tunnel login refused");
@@ -372,6 +507,16 @@ pub enum Access {
 }
 
 pub async fn accept(w: &mut Wire, c: &Config, limits: &Attempts, policy: u64) -> Result<Access> {
+    accept_with_hub(w, c, limits, policy, None).await
+}
+
+pub async fn accept_with_hub(
+    w: &mut Wire,
+    c: &Config,
+    limits: &Attempts,
+    policy: u64,
+    hub: Option<&crate::approval::ApprovalHub>,
+) -> Result<Access> {
     w.0.codec_mut().set_max_packet_length(65536);
     let (a, b) = box_::gen_keypair();
     let advertised = tcp::KX_VERSION_LATEST;
@@ -393,11 +538,12 @@ pub async fn accept(w: &mut Wire, c: &Config, limits: &Attempts, policy: u64) ->
     let named = capability(pk);
     let files = policy & (1 << 3) != 0 && c.legacy_files.is_some();
     let terminal = policy & (1 << 6) != 0 && c.legacy_terminal;
+    let port_forward = policy & (1 << 7) != 0 && c.legacy_port_forward;
     if named {
         ensure!(policy & (1 << 7) != 0, "tunnel disallowed by policy")
     } else {
         ensure!(
-            cfg!(target_os = "linux") && c.totp.is_none() && (files || terminal),
+            cfg!(target_os = "linux") && c.totp.is_none() && (files || terminal || port_forward),
             "legacy disabled"
         )
     }
@@ -430,18 +576,49 @@ pub async fn accept(w: &mut Wire, c: &Config, limits: &Attempts, policy: u64) ->
     });
     w.send(&msg).await?;
     let login = packet(w).await?;
-    let expected = proof(&B64.decode(&c.verifier)?, &challenge);
+    let expected = if c.verifier.is_empty() {
+        None
+    } else {
+        Some(proof(&B64.decode(&c.verifier)?, &challenge))
+    };
+    let temp_expected = hub.map(|h| proof(&h1(&h.temp_password(), &c.salt), &challenge));
+    let matches_pw = |cand: &[u8]| -> bool {
+        c.auth_mode != crate::approval::AuthMode::Approve
+            && (expected.as_ref().is_some_and(|e| memcmp(cand, e))
+                || temp_expected.as_ref().is_some_and(|e| memcmp(cand, e)))
+    };
     if !named {
         let mut msg = rd::Message::parse_from_bytes(&login)?;
         // A classic controller sends an empty request before showing its
-        // password dialog. Never accept click-to-approve or desktop fallback.
-        for _ in 0..4 {
-            ensure!(msg.has_login_request(), "expected a typed login");
+        // password dialog, and may send TestDelay keepalives while the user
+        // types the password. Never accept click-to-approve or desktop fallback.
+        let mut attempts_left = 4u8;
+        while attempts_left > 0 {
+            match msg.union {
+                Some(rd::message::Union::TestDelay(t)) if t.from_client => {
+                    let mut reply = rd::Message::new();
+                    reply.set_test_delay(t);
+                    w.send(&reply).await?;
+                    msg = rd::Message::parse_from_bytes(&packet(w).await?)?;
+                    continue;
+                }
+                Some(rd::message::Union::Misc(m)) if m.has_close_reason() => {
+                    bail!("legacy client closed")
+                }
+                Some(rd::message::Union::LoginRequest(_)) => {}
+                _ => {
+                    msg = rd::Message::parse_from_bytes(&packet(w).await?)?;
+                    continue;
+                }
+            }
+            attempts_left -= 1;
             let lr = msg.take_login_request();
-            let enabled = (lr.has_file_transfer() && files) || (lr.has_terminal() && terminal);
+            let enabled = (lr.has_file_transfer() && files)
+                || (lr.has_terminal() && terminal)
+                || (lr.has_port_forward() && port_forward);
             if enabled && !lr.password.is_empty() {
                 limits.check()?;
-                if memcmp(&lr.password, &expected) {
+                if matches_pw(&lr.password) && c.allowlist.permits(&lr.my_id, None) {
                     limits.success();
                     return Ok(Access::Legacy(Box::new(lr)));
                 }
@@ -466,16 +643,26 @@ pub async fn accept(w: &mut Wire, c: &Config, limits: &Attempts, policy: u64) ->
     }
     limits.check()?;
     let auth: Auth = serde_json::from_slice(&login)?;
-    let allowed =
-        c.grants.contains_key(&auth.key) && memcmp(&B64.decode(&auth.response)?, &expected);
+    let key_granted = !c.granted(&auth.key).is_empty();
+    let pw_ok = !auth.response.is_empty()
+        && B64
+            .decode(&auth.response)
+            .ok()
+            .is_some_and(|raw| matches_pw(&raw));
     let signing = sign::PublicKey::from_slice(&B64.decode(&auth.key)?).context("bad client key")?;
     let sig = sign::Signature::from_bytes(&B64.decode(&auth.signature)?)
         .map_err(|_| anyhow::anyhow!("bad signature"))?;
-    let valid = sign::verify_detached(
-        &sig,
-        &binding(&a.0, &pk.asymmetric_value, &challenge),
-        &signing,
-    );
+    let transcript = binding(&a.0, &pk.asymmetric_value, &challenge);
+    let valid = sign::verify_detached(&sig, &transcript, &signing);
+    let admitted = !c.allowlist.enabled
+        || (c.allowlist.permits(&auth.id, Some(&auth.key))
+            && B64
+                .decode(&auth.id_signature)
+                .ok()
+                .and_then(|bytes| sign::Signature::from_bytes(&bytes).ok())
+                .is_some_and(|sig| {
+                    sign::verify_detached(&sig, &id_binding(&transcript, &auth.id), &signing)
+                }));
     let otp = match &c.totp {
         None => true,
         Some(secret) => {
@@ -490,7 +677,23 @@ pub async fn accept(w: &mut Wire, c: &Config, limits: &Attempts, policy: u64) ->
             totp.check_current(auth.otp.as_deref().unwrap_or_default())?
         }
     };
-    if !allowed || !valid || !otp {
+    let approved = if pw_ok {
+        true
+    } else if auth.manual_approve
+        && c.auth_mode != crate::approval::AuthMode::Password
+        && key_granted
+        && valid
+        && otp
+        && admitted
+    {
+        match hub {
+            Some(h) => h.request(auth.key.clone()).await,
+            None => false,
+        }
+    } else {
+        false
+    };
+    if !key_granted || !approved || !valid || !otp || !admitted {
         w.send_raw(b"refused".to_vec()).await?;
         bail!("login refused")
     }

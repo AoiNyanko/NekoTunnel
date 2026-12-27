@@ -1,0 +1,11 @@
+{"route":"tcp","ok":false,"stage":"connect","error":"tcp_connect_deadline","total_ms":2640}
+{"route":"direct","path":"quic","login_ms":257,"echo_ms":274,"first_rpc_ms":331,"success":32,"p95_ms":382,"ok":true,"total_ms":1035}
+{"route":"direct","path":"quic","login_ms":255,"echo_ms":265,"first_rpc_ms":68,"success":32,"p95_ms":353,"ok":true,"total_ms":701}
+{"route":"relay","path":"hbbr","login_ms":466,"echo_ms":627,"first_rpc_ms":230,"success":32,"p95_ms":465,"ok":true,"total_ms":1337}
+{"route":"tcp","ok":false,"stage":"connect","error":"tcp_connect_deadline","total_ms":2627}
+{"route":"direct","path":"quic","login_ms":277,"echo_ms":289,"first_rpc_ms":64,"success":32,"p95_ms":329,"ok":true,"total_ms":699}
+{"route":"direct","path":"quic","login_ms":263,"echo_ms":274,"first_rpc_ms":80,"success":32,"p95_ms":306,"ok":true,"total_ms":674}
+{"route":"relay","path":"hbbr","login_ms":455,"echo_ms":612,"first_rpc_ms":215,"success":32,"p95_ms":422,"ok":true,"total_ms":1264}
+{"route":"tcp","ok":false,"stage":"connect","error":"tcp_connect_deadline","total_ms":2643}
+{"route":"direct","path":"quic","login_ms":262,"echo_ms":274,"first_rpc_ms":88,"success":32,"p95_ms":340,"ok":true,"total_ms":716}
+{"route":"direct","path":"quic","login_ms":265,"echo_ms":280,"first_rpc_ms":68,"success":32,"p95_ms":273,"ok":true,"total_ms":636}

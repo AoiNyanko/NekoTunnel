@@ -8,15 +8,30 @@
 <main>
 <h1>连接远程工作区</h1>
 <p>认证后，在独立窗口中使用远端的项目、会话和终端。</p>
-<form autocomplete="off">
-<fieldset><label><input name="client" type="radio" value="harness" checked>DeepSeek Harness</label><label><input name="client" type="radio" value="go" id="go">dsh-Go</label></fieldset>
+<form id="connect" autocomplete="off">
+<fieldset><label><input name="client" type="radio" value="harness" checked>Harness</label><label><input name="client" type="radio" value="go" id="go">dsh-Go</label><label><input name="client" type="radio" value="files">文件传输</label></fieldset>
+<div id="files" class="row" hidden>
+<label>方向<select name="direction"><option value="get">下载到本机</option><option value="put">上传到远端</option></select></label>
+<label>远端文件名<input name="name" maxlength="200" placeholder="共享目录内的文件名"></label>
+</div>
 <label>远端设备 ID<input name="peer" placeholder="输入无头节点的 RustDesk ID" required maxlength="64" pattern="[A-Za-z0-9_\-]+"></label>
-<label>访问密码<input type="password" name="password" required placeholder="不会保存到本机磁盘" autocomplete="off"></label>
+<label id="sample" hidden><input name="sample" type="checkbox" value="yes">使用本机保护的样例凭据 <span>/work</span></label>
+<label id="password">访问密码<input type="password" name="password" required placeholder="本次输入不会保存" autocomplete="off"></label>
 <div class="row"><label>动态验证码<input name="otp" placeholder="按需填写" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"></label>
 <label>连接路径<select name="route"><option value="auto">自动选择</option><option value="direct">仅直连</option><option value="relay">仅中继</option><option value="tcp">TCP 直连</option></select></label></div>
-<button type="submit" disabled>连接工作区　→</button>
+<div class="row"><button type="submit" disabled>连接工作区　→</button><button id="stop" type="button" hidden>停止</button></div>
 </form>
+<form id="setup" hidden autocomplete="off">
+<button type="button" id="paste">粘贴 RustDesk 服务器配置</button>
+<label>ID 服务器<input name="server" required placeholder="id.example.org:21116" maxlength="260"></label>
+<label>中继服务器<input name="relay" placeholder="relay.example.org:21117" maxlength="260"></label>
+<label>API 地址（可选）<input name="api" placeholder="https://api.example.org" maxlength="512"></label>
+<label>服务器公钥<input name="key" required placeholder="填写 hbbs 的 id_ed25519.pub 内容" maxlength="64"></label>
+<button type="submit">创建本机身份</button>
+</form>
+<progress hidden max="1"></progress>
 <output role="status" id="status"></output>
+<section id="sessions" aria-label="活动连接" hidden></section>
 </main>
-<footer><span>关闭此窗口将断开所有会话</span><button type="button" id="copy" disabled>复制授权公钥</button></footer>
+<footer><span id="note">关闭启动器将断开所有连接</span><button type="button" id="share" disabled>复制服务器配置</button><button type="button" id="copy" disabled>复制本机公钥</button></footer>
 <script src="ui.js"></script></html>

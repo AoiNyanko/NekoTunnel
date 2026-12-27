@@ -15,6 +15,11 @@ function forward({request:req, response:res, socket, head},target){
     if(u.searchParams.has('token')||u.pathname==='/api/connect')return fail()
   }
   const headers={...req.headers,host:target.host}
+  // Harness validates the OAuth callback against the window's original loopback
+  // authority, including its random port. All other requests use the Host origin.
+  if(req.method==='GET'&&req.url.startsWith('/oauth/callback?')&&/^127\.0\.0\.1:\d{1,5}$/.test(req.headers.host)){
+    headers.host=req.headers.host
+  }
   for(const k of Object.keys(headers)){
     if(['cookie','authorization','proxy-authorization','forwarded','proxy-connection','referer','connection','upgrade'].includes(k)||k.startsWith('x-forwarded-'))delete headers[k]
   }
@@ -49,6 +54,7 @@ function forward({request:req, response:res, socket, head},target){
     if(head?.length)up.write(head)
     if(initial.length)socket.write(initial)
     up.pipe(socket).pipe(up)
+    target.onUpgrade?.()
   })
   if(socket)proxy.end()
   else req.on('error',abort).pipe(proxy)
@@ -114,7 +120,7 @@ export async function registerHarness({ipc,launchUrl}){
   }}
 }
 
-export async function harnessClient({session,service='harness'}){
+export async function harnessClient({session,service='harness',onUpgrade}){
   const agent=new http.Agent({keepAlive:true,maxSockets:48})
   agent.createConnection=(_,cb)=>{session.open(service).then(s=>{cb(null,s);s.resume()},cb)}
   const secret=randomBytes(32).toString('hex')
@@ -128,7 +134,7 @@ export async function harnessClient({session,service='harness'}){
       else x.response.writeHead(403).end()
       return
     }
-    forward(x,{agent,host:'127.0.0.1',port:80})
+    forward(x,{agent,host:'127.0.0.1',port:80,onUpgrade})
   })
   const downstream=new Set()
   server.on('connection',s=>{downstream.add(s);s.once('close',()=>downstream.delete(s))})

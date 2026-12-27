@@ -1,0 +1,12 @@
+{"bytes_checked":106184704,"load":"Raw","mib_s":50.58679874785895,"p50_ms":null,"p95_ms":null,"p99_ms":null,"path":"lan","samples":0,"seconds":2.0018192,"window_kib":128}
+{"bytes_checked":100450304,"load":"One","mib_s":47.83804674978307,"p50_ms":null,"p95_ms":null,"p99_ms":null,"path":"lan","samples":0,"seconds":2.0025248,"window_kib":128}
+{"bytes_checked":103333888,"load":"Eight","mib_s":49.10876353866398,"p50_ms":null,"p95_ms":null,"p99_ms":null,"path":"lan","samples":0,"seconds":2.0067065,"window_kib":128}
+{"bytes_checked":101990400,"load":"Mixed","mib_s":48.357534815187805,"p50_ms":1.6144,"p95_ms":2.8475,"p99_ms":3.5706,"path":"lan","samples":72,"seconds":2.0113851,"window_kib":128}
+{"bytes_checked":117587968,"load":"Raw","mib_s":55.85673310960878,"p50_ms":null,"p95_ms":null,"p99_ms":null,"path":"lan","samples":0,"seconds":2.0076474,"window_kib":512}
+{"bytes_checked":106233856,"load":"One","mib_s":50.585081848347556,"p50_ms":null,"p95_ms":null,"p99_ms":null,"path":"lan","samples":0,"seconds":2.0028138,"window_kib":512}
+{"bytes_checked":112689152,"load":"Eight","mib_s":53.482086626859456,"p50_ms":null,"p95_ms":null,"p99_ms":null,"path":"lan","samples":0,"seconds":2.0094345,"window_kib":512}
+{"bytes_checked":110444544,"load":"Mixed","mib_s":51.76860794620255,"p50_ms":5.931900000000001,"p95_ms":10.036700000000002,"p99_ms":13.2783,"path":"lan","samples":61,"seconds":2.0345945,"window_kib":512}
+{"bytes_checked":115130368,"load":"Raw","mib_s":54.464118830795705,"p50_ms":null,"p95_ms":null,"p99_ms":null,"path":"lan","samples":0,"seconds":2.0159488,"window_kib":2048}
+{"bytes_checked":107642880,"load":"One","mib_s":51.215698858650434,"p50_ms":null,"p95_ms":null,"p99_ms":null,"path":"lan","samples":0,"seconds":2.0043903,"window_kib":2048}
+{"bytes_checked":116113408,"load":"Eight","mib_s":54.53116744533717,"p50_ms":null,"p95_ms":null,"p99_ms":null,"path":"lan","samples":0,"seconds":2.0306621,"window_kib":2048}
+{"bytes_checked":111591424,"load":"Mixed","mib_s":53.04046015700935,"p50_ms":8.681,"p95_ms":17.401799999999998,"p99_ms":39.368599999999994,"path":"lan","samples":55,"seconds":2.0064282,"window_kib":2048}
