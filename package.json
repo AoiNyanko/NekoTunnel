@@ -1,10 +1,10 @@
 {
   "name": "@nekodesk/tunnel",
-  "version": "0.1.0",
+  "version": "0.1.0-preview.3",
   "type": "module",
   "engines": { "node": ">=22" },
-  "exports": { ".": "./sdk.mjs", "./harness": "./bridge/harness.mjs", "./files": "./files.mjs", "./events": "./events.mjs", "./managed": "./bridge/managed.mjs", "./stdio": "./bridge/stdio.mjs" },
+  "exports": { ".": "./sdk.mjs", "./harness": "./bridge/harness.mjs", "./files": "./files.mjs", "./events": "./events.mjs", "./desktop": "./bridge/desktop.mjs", "./managed": "./bridge/managed.mjs", "./stdio": "./bridge/stdio.mjs" },
   "scripts": { "test":"node --test tests/*.test.mjs" },
-  "files": ["sdk.mjs", "files.mjs", "events.mjs", "bridge", "bin", "README.md"],
+  "files": ["sdk.mjs", "files.mjs", "events.mjs", "bridge", "bin", "include", "docs/ACCESS.md", "docs/INTEGRATIONS.md", "docs/QUICKSTART.md", "README.md"],
   "license": "AGPL-3.0-only"
 }
