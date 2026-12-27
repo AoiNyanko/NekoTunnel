@@ -1,5 +1,7 @@
 # NekoTunnel 本地试用
 
+> 本页保留早期版本的记录。当前安装、认证、停用和回退请读[试用指南](QUICKSTART.md)和[权限说明](ACCESS.md)。
+
 运行 Windows x64 目录中的 `NekoTunnel.exe`。保留同级目录和文件，应用自带 Electron、无头运行时和 Windows dsh-Go。preview.2 和仅限启动器的构建会在单独打开 dsh_go.exe 时退出。独立完整版可以直接打开，在“远程主机 → NekoTunnel”添加主机。启动器的样例凭据与 dsh-Go 独立版身份分开。Harness 远程窗口加载开发机上的官方 Web 界面，普通 RustDesk 和本机 Harness 不受影响。
 
 ## 已配置的开发机
@@ -42,4 +44,3 @@ bash host.sh "$config" "$HOME/deepseek-harness/apps/cli/lib/bin.js"
 - Windows 退出启动器，再移除应用目录即可。更新时先解压到新目录，验证后再移除旧版本。身份和本机状态分别保存在 `%LOCALAPPDATA%\NekoTunnel` 和 `%APPDATA%\NekoTunnel\ui`。保留身份可继续使用原授权。请勿整目录清空已有测试配置。
 - Linux 通用脚本用 Ctrl+C 停止。撤权用 `bin/nekotunnel -c "$config" revoke "$CONTROLLER_PUBLIC"`。先停止进程再替换程序，保留主机配置、项目和 Harness 数据。试用环境使用独立限时运行脚本，结束试用后可另行撤权。
 - 样例凭据仅绑定已配置的控制端和样例 ID，由 Windows 当前用户保护。要移除本机快捷登录，请删除 `%LOCALAPPDATA%\NekoTunnel\sample.bin`。手动输入的密码不会保存。
-

@@ -2,10 +2,30 @@
 
 先按 [主文档](../README.md) 建立独立身份并通过回显。以下命令从 NekoTunnel 仓库根目录运行。使用发布页二进制时，核对 SHA256SUMS，Windows 改名为 `bin/nekotunnel.exe`，Linux 改名为 `bin/nekotunnel` 并执行 `chmod +x bin/nekotunnel`。也可以直接将 `NEKO_RUNTIME` 指向下载文件的绝对路径。发布包未签名，Linux x86_64 版本在 Debian 构建，依赖 glibc、OpenSSL 3、zlib 和 zstd。
 
-## DeepSeek Harness 主机
+## DeepSeek Harness Desktop
+
+使用配套的 [deepseek-harness 仓库及其 neko-tunnel 分支](https://github.com/AoiNyanko/deepseek-harness/tree/neko-tunnel)及其 `apps/desktop/scripts/neko-desktop.mjs` 启动器。Desktop 主进程、预加载和侧栏入口需要配套构建。保留原版 Desktop 的安装目录和入口。便携版的文件布局见[启动脚本说明](../deploy/desktop/README.zh.md)。以下从 Harness 仓库根目录执行，`NEKO_ROOT` 是 SDK 目录。Linux 的运行时叫 `nekotunnel`，Windows 加 `.exe`。
+
+```bash
+neko_desktop() {
+  node apps/desktop/scripts/neko-desktop.mjs --state "$HOME/.dsh-neko" \
+    --neko "$NEKO_ROOT" --runtime "$NEKO_ROOT/bin/nekotunnel" "$@"
+}
+neko_desktop --server "$HOME/server.txt"
+neko_desktop --check
+neko_desktop --desktop "$DESKTOP_EXE"
+```
+
+三条命令依次初始化、检查、启动，`--server`、`--check` 与 `--desktop` 互斥。首次创建私有配置时才传 `--server`。日常只用最后一条命令。使用源码模式时省略 `--desktop`，按 Desktop 仓库的 `apps/desktop/README.zh.md` 构建。`--state` 同时确定本地 Harness 配置和设备身份。选择专用目录时，请在这个实例里打开要共享的项目和历史。更新前备份该目录。
+
+侧栏通过 `ctx.slots.inject` 接入 `sidebar.panellist.actions`。`NEKO_DESKTOP_BRIDGE` 让 Host 插件只绑定本机套接字，机主点击共享后才注册。`NEKO_WEB_ROOT` 指向配套的静态客户端，`NEKO_CONFIG` 与 `NEKO_CLIENT_CONFIG` 分别指向主机和控制端。主进程只接受受限的设备操作，按 ID 打开或聚焦独立窗口。远端不加载本机预加载脚本，不获得本机 Host 的控制句柄。完整共享允许对端执行命令、修改文件和回答工具审批。
+
+验证时从两台机器各打开另一台的共享 ID，核对工作区、既有会话 ID 和终端，再从 dsh-Go 核对同一份历史。重开相同 ID 应聚焦已有窗口。远端关窗后，本地主机和其他连接应继续工作。对无头 Web 也重复该组测试。
+
+## DeepSeek Harness 无头 Web 主机
 
 1. 使用下方固定版本，按上游说明构建 CLI 和 Web 界面，先确认本机能启动 `dsh web`。使用单独的系统用户、测试配置和隔离工作区，避免让测试用户访问生产项目。实测使用 Node.js 26。设置 `DSH_BIN_JS` 为已构建的 `deepseek-harness/apps/cli/lib/bin.js` 绝对路径。
-2. 停止先前单独启动的 `serve`。保留同一份 host.json 和控制端授权公钥。以下命令由插件启动运行时。
+2. 保留同一份 host.json 和既有授权。下例为新身份配置连接服务，已有配置先核对，避免重复修改授权导致断线。
 
 ```bash
 umask 077
@@ -17,7 +37,9 @@ export NEKO_CONFIG="$state/host.json"
 node bridge/host.mjs "$NEKO_CONFIG" "$DSH_BIN_JS"
 ```
 
-看到 `READY harness` 后即可连接。若已有独立运行的同身份 Host，设置 `NEKO_EXTERNAL_RUNTIME=1` 再启动插件，避免重复注册。保留官方 Web 登录插件。Cordis 插件从本地服务获得启动链接，控制端不需要保存这条链接。测试完后重新执行 grant 仅保留需要的服务。
+看到 `READY harness` 后即可连接。插件通过 `ctx.connection.authentication.register` 为每次通过认证的会话分配独立 Peer，断线时注销。它不读取一次性登录链接。保留原有 Web 登录插件和本机账号设置。同一配置已运行 `serve` 时自动复用，退出 Web 只释放自己的桥和 Peer。设置 `NEKO_EXTERNAL_RUNTIME=1` 时只绑定本机端点，要求另有进程运行主机。安装与回退见[试用指南](QUICKSTART.md)。
+
+`connect({config,peer,password:''})` 发起手动请求。`AbortSignal` 取消等待。`managed` 在手动审批、动态验证码和机主主动断开后不会自动重新拨号。应用不得重放写操作或审批决定。已获代批权限的控制端通过 `requests(session,'list')` 和 `requests(session,'approve',id)` 或 `requests(session,'deny',id)` 处理接入，详见[主机权限](ACCESS.md)。控制端的 `attach(ipc)` 只打开现有连接，生命周期由原运行时所有者管理。
 
 ## Windows 控制端
 
@@ -33,35 +55,41 @@ electron ./bridge/desktop.cjs
 
 ## dsh-Go 原生窗口
 
-[独立版](ACCESS.md#构建配套组件)使用 Rust FFI，可直接从远程主机列表接入 Windows 和 Android。下面的 `NEKO_TUNNEL_ONLY` 命令只适用于启动器专用版本。两种构建共用同一个补丁。
-
-本仓库仅包含 [增量补丁](../integrations/dsh-go.patch)，请在干净的固定版本上应用一次。以下命令使用 PowerShell、Flutter 3.47.7 与 Windows 桌面构建工具链。
+检出 [dsh-Go 的 neko-tunnel 分支](https://github.com/AoiNyanko/dsh-Go/tree/neko-tunnel)，将仓库放到 NekoTunnel 同级的 `external/dsh-Go`。后文列出了验证过的提交。FFI 和主机切换已在该分支内维护。以下构建命令从 NekoTunnel 根目录执行。
 
 ```powershell
-$patch = (Resolve-Path ./integrations/dsh-go.patch).Path
-git clone https://github.com/ccch1mneyyy/dsh-Go.git ../dsh-Go
-git -C ../dsh-Go checkout --detach 9a2c6fe1f1323c2e1cf013cd44e453a0ef8190f2
-git -C ../dsh-Go apply --check $patch
-git -C ../dsh-Go apply $patch
-Push-Location ../dsh-Go/app
-flutter pub get
-flutter build windows --release --no-pub --dart-define=NEKO_TUNNEL_ONLY=true
+cargo build --locked --release
+Push-Location ../external/dsh-Go/app
+flutter pub get --enforce-lockfile
+flutter build windows --release --no-pub
 $runner = (Resolve-Path ./build/windows/x64/runner/Release).Path
 Pop-Location
+Copy-Item ./target/release/nekotunnel.dll $runner
 pwsh -File ./deploy/pack.ps1 -Output D:\Applications\NekoTunnel -GoRunner $runner
+pwsh -File ./deploy/pack-sdk.ps1 -Output D:\Applications\NekoTunnel-SDK
 ```
 
-打包时先在 Windows 构建运行时 `cargo build --release`，并准备好 Electron 44.11.5。脚本的 `-Electron` 可指定解压目录，输出必须是新目录。按[试用说明](PREVIEW.md)启动 NekoTunnel.exe 并选择 dsh-Go。配套构建仅允许从启动器打开，按目标 ID 使用独立配置。启动器把临时本机凭据交给子进程，原生界面使用 DshHttpCarrier。不要记录或分享 NEKO_BRIDGE。补丁对应的上游协议版本与主机存在版本差异，当前验证范围见 [交接记录](HANDOFF.md)。
+构建使用 Electron 44.11.5，`-Electron` 可指定解压目录，输出必须是新目录。完整版本能独立打开，也可从 NekoTunnel 启动器按 ID 使用独立配置。启动器仅向子进程传递本地能力，原生界面通过 DshHttpCarrier 接入。不要记录或分享 `NEKO_BRIDGE`。若构建时显式加入 `--dart-define=NEKO_TUNNEL_ONLY=true`，该版本只能由启动器打开。
 
 Debian 上独立构建运行时后，在仓库根目录执行 `mkdir -p dist` 和 `bash deploy/pack-host.sh target/release/nekotunnel dist/NekoTunnel-Host`。这会生成一个新目录和同名 tar.gz。主机需另备已构建的 Harness。两端包均不包含设备配置和样例数据。
 
-**实际验收** 在隔离样例仓库和同一会话中完成两轮真实任务。
+**早期样例验收** 以下两轮真实任务是旧版记录。本次回归使用隔离样例与固定响应，没有调用真实模型。
 
 1. Harness 窗口发起修复 math.js 的 double 函数。dsh-Go 读回工具结果及完成事件。
 2. dsh-Go 原生窗口通过 QUIC 连接，上传小附件后提交一次 square 修复任务。PTY 运行 double.test.js、square.test.js 并检查 Git 差异。另用 SSH 复核，只有 math.js 有修改。
-3. 新建 Harness 窗口经 hbbr 读回两轮回复。修正 Hive 读取本机 Host 的问题后，dsh-Go 分别经 QUIC 和 hbbr 重开会话并通过窗口检查。一次 QUIC 读回曾超时，后续重测通过。审批、拒绝与取消另用隔离模型驱动真实工具复测，见[交接记录](HANDOFF.md)。
+3. 新建 Harness 窗口经 hbbr 读回两轮回复。修正 Hive 读取本机 Host 的问题后，dsh-Go 分别经 QUIC 和 hbbr 重开会话并通过窗口检查。一次 QUIC 读回曾超时，后续重测通过。审批、拒绝与取消另用隔离模型驱动真实工具复测，见[早期记录](HISTORY.md)。
 
 **只读复测** 仅在上述独立样例环境使用。用 `flutter build windows --debug --no-pub --target tool/neko_window_probe.dart` 构建测试入口，设置 `NEKO_PROBE_STATUS` 为私有日志路径、`NEKO_SANDBOX_TASK=readback`。将该程序作为 `node tests/connected.mjs CONFIG HOST_ID auto` 的下一个参数，检查唯一非空闲置样例会话的两轮回复。Harness 端用 `node tests/connected.mjs CONFIG HOST_ID relay ELECTRON_PATH tests/renderer.cjs verify-square`，要求侧栏保留唯一同时含 math.js 和 double 的样例标题。两项检查都不发送新提示。完成后用常规入口重新构建 dsh-Go，避免误用测试程序。
+
+## 通道与认证回归
+
+在源码根目录执行 `cargo test --locked --test loopback -- --ignored --nocapture --test-threads=1`。该组检查只连接本机模拟会合服务。设置 `NEKO_CHECK_IPC=1` 可增加并发 stdio 与策略重载检查。认证用例会等待真实的 60 秒申请期限，再验证 CLI 拒绝迟到的同意。`node --test tests/*.test.mjs` 检查会话隔离、慢请求与空闲重连等，指定 `NEKO_RUNTIME` 后也会检查 CLI 配置导入。
+
+对已授权的专用 echo 测试主机，使用 `python -I tests/native-bridge.py 动态库路径 控制端配置路径 主机ID` 从标准输入读取临时密码。追加 `--cancel` 验证取消手动申请。这两项要求测试主机开启对应认证方式，不配置 TOTP，且只授予 echo，不授予代批。测试文件不会进入发布包。
+
+在带有固定历史和终端的专用测试实例中，可执行 `dart --packages=路径/app/.dart_tool/package_config.json tests/dsh-session.dart 控制端配置 服务器配置串文件 远端ID 会话ID 工作目录 终端ID 预期的历史标记`。使用 dsh-Go 的包配置和配套原生库，临时密码从标准输入读取。测试只核对已有数据，不提交提示、不新建终端。
+
+`tests/setup-window.cjs` 可用 Electron 测试离线首启。`tests/owner-window.cjs` 需要 `NEKO_TEST_SERVER_FILE` 指向允许注册测试身份的服务器配置文件。`tests/desktop-harness.cjs` 需要专用测试控制端 `NEKO_CONFIG`、`NEKO_TEST_PEER` 及该进程的临时 `NEKO_PASSWORD`，用来检查空闲后刷新和远端权限。仅在测试机上运行，日志不得包含凭据。
 
 ## 通用 stdio 桥
 
@@ -153,8 +181,8 @@ export async function fetchArtifact({config,peer,password,signal}) {
 | --- | --- |
 | 运行时依赖 | [rustdesk-neko · f247dfabe](https://github.com/AoiNyanko/rustdesk-neko/tree/f247dfabe1e7ed7e74d7a7ebb0a19ae51ba1c790) 与 [hbb_common-neko · 954e0b5](https://github.com/AoiNyanko/hbb_common-neko/tree/954e0b5145049c9ce2fe87fa4941d3291b2f0888) |
 | 实验服务器 | [rustdesk-server-neko · adf561d](https://github.com/AoiNyanko/rustdesk-server-neko/tree/adf561d72fd95f088813e0b2cf9a6a962cf4df02) 与 [hbb_common-neko · bc18be5](https://github.com/AoiNyanko/hbb_common-neko/tree/bc18be5027f970723b7661c22239b3b385d3a0c0) |
-| Harness Host | [DeepSeek Harness · fe1994a](https://github.com/fujiwaerio/deepseek-harness/tree/fe1994a9894feb384224038199a985798d81b1ce) |
-| Flutter 补丁基线 | [dsh-Go · 9a2c6fe](https://github.com/ccch1mneyyy/dsh-Go/tree/9a2c6fe1f1323c2e1cf013cd44e453a0ef8190f2) |
+| Harness Desktop 与 Web | [deepseek-harness · e7889743e9](https://github.com/AoiNyanko/deepseek-harness/tree/e7889743e928320a40df7020761313fa12a55f7e) |
+| Windows 与 Android 客户端 | [dsh-Go · 782ce551d](https://github.com/AoiNyanko/dsh-Go/tree/782ce551dab6d201c1648ed617dc8584165721a2) |
 | 设计参考，无运行时依赖 | [ds-harness-remote · d80fe26](https://github.com/liguobao/ds-harness-remote/tree/d80fe263a5d577c746f0ca0f748935de02fa3439) |
 
 上游代码和构建要求以各自仓库对应提交为准。

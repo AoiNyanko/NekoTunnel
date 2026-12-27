@@ -2,7 +2,7 @@
 
 把 RustDesk 的设备连接能力交给应用使用。一个独立的无头进程负责注册 ID、验证签名、打洞、中继和端到端加密。应用按名字打开双工字节流，使用本地 Unix Socket 或 Windows 命名管道接入。无需启动远程桌面，无需配置子网路由。
 
-**本地测试版 0.1.0-preview.2** 支持在 Windows x64 上用 Harness 远程窗口和 dsh-Go 访问同一台 Debian x86_64 主机。先看[启动与试用](docs/PREVIEW.md)。从源码构建请参阅[接入与打包](docs/INTEGRATIONS.md)和[交接记录、实测数据与缺口](docs/HANDOFF.md)。请用独立测试账号和工作区试用。
+**本地测试版 0.1.0-preview.3**　支持 Windows 和 Debian 的独立通道、Harness Desktop 与无头 Web 互连，以及 Windows 和 Android 的 dsh-Go 主机快切。先读[试用指南](docs/QUICKSTART.md)、[主机权限](docs/ACCESS.md)和[构建与接入](docs/INTEGRATIONS.md)。[当前计划](docs/PLAN.md)列出剩余验收项，[交接说明](docs/HANDOFF.md)给出配套提交、复测命令和停用方法。请用独立账号和工作区试用。
 
 ```text
 Harness 远程窗口 / dsh-Go / 自定义应用
@@ -10,14 +10,14 @@ Harness 远程窗口 / dsh-Go / 自定义应用
       ▼
 NekoTunnel 控制端 ── RustDesk ID、签名、KX v1 ── NekoTunnel Host
                       QUIC / TCP / hbbr             │
-                                           按控制端公钥授权
+                                           按服务及控制端策略授权
                                                      │
                                    harness / files.v2 / 自定义服务
 ```
 
 两端使用独立身份，可以与常规 RustDesk 共存。使用现有 Neko hbbs、hbbr。没有修改线上服务器，也没有在普通 RustDesk 客户端里添加 Agent 入口。新通道独立协商 `nekotunnel/1+yamux`，不会悄悄切回传统端口转发。
 
-**当前源码** 新增独立 dsh-Go FFI 接入、RustDesk 配置导入与分享、按需启用的 ID 白名单及无头管理命令。使用前请看[主机权限和接入](docs/ACCESS.md)。已打包的 preview.2 不含这些更新。
+**主机接入**　支持固定口令、轮换临时密码和机主手动同意。可选 ID 白名单和控制端公钥绑定。机主可以把代批权限授予某次在线连接，随时撤销或断开单个设备。普通通道不依赖 Harness、Flutter 或 Node.js。
 
 ## 构建
 
@@ -35,7 +35,7 @@ node --test tests/*.test.mjs
 cargo test --locked --test loopback -- --ignored --nocapture
 ```
 
-最后一条在本机模拟会合服务，运行真实的 Host、控制端和重连测试，无需公网账号。更多测试模式见 [本机复测](docs/HANDOFF.md#本机复测)。
+最后一条在本机模拟会合服务，运行真实的 Host、控制端和重连测试，无需公网账号。更多测试模式见 [运行与回归](docs/HANDOFF.md#运行与回归)。
 
 实测 Rust 1.101.0、Node.js 24 / 26。Rust 核心不依赖 Flutter 或 Electron。Windows 使用 MSVC 和 Windows SDK，Debian 构建需要 C/C++ 工具链、pkg-config、OpenSSL 开发文件等。Node SDK 只使用内置模块。构建好的二进制可以单独部署，也可放进 SDK 的 `bin/`，或以 `NEKO_RUNTIME` 指定绝对路径。
 
@@ -82,7 +82,7 @@ Remove-Variable pw
 
 ## 应用接入
 
-- **独立二进制**运行 `nekotunnel -c client.json connect HOST_ID --ipc LOCAL_ENDPOINT --route auto`，密码从标准输入第一行读取。Windows 使用 `\\.\pipe\neko-<随机值>`，Linux 使用私有目录下的绝对路径。每个本地连接先写入 `服务名\n`，收到 `OK\n` 后双向收发原始字节。失败或断线时丢弃该流。
+- **独立二进制**运行 `nekotunnel -c client.json connect HOST_ID --ipc LOCAL_ENDPOINT --route auto`，密码从标准输入第一行读取。也可以加 `--request-approval` 请求手动同意。Windows 使用 `\\.\pipe\neko-<随机值>`，Linux 使用私有目录下的绝对路径。每个本地连接先写入 `服务名\n`，收到 `OK\n` 后双向收发原始字节。失败或断线时丢弃该流。
 - **Node.js Host** 使用 `register(path, handler)` 注册服务端处理器，在主机配置中用 `service NAME PATH` 和 `grant PUBLIC NAME` 显式关联。使用 `serve({config})` 启动子进程，或复用已运行的二进制。需要可信会话标识时使用 `scoped:` 前缀和 `registerScoped`。
 - **Node.js 控制端**可用 `attach(ipc)` 共享现有进程，或用 `connect` 为单个应用启动独立连接。SDK 返回的套接字初始暂停，读取时调用 `resume()`、`pipe()` 或异步迭代。
 
@@ -106,12 +106,12 @@ export async function ping({config,peer,password}) {
 }
 ```
 
-[应用接入说明](docs/INTEGRATIONS.md) 包含 Harness 插件、dsh-Go 补丁、独立启动器文件收发、只读事件恢复和通用 stdio 桥。MCP SDK 样例已跨机实测，ACP 尚未实测。连接问题跟踪见[网络排查记录](docs/NETWORK.md)。
+[应用接入说明](docs/INTEGRATIONS.md) 包含 Harness 插件、dsh-Go 配套分支、独立启动器文件收发、只读事件恢复和通用 stdio 桥。MCP SDK 样例已跨机实测，ACP 尚未实测。连接问题跟踪见[网络排查记录](docs/NETWORK.md)。
 
 ## 权限边界
 
-授予 `harness` 等于授予对应 Harness 实例的完整操作权限，包括终端、文件与审批。工作区选择无法隔离主机账户。建议使用专用系统用户或容器。远程应用的身份由签名、公钥授权、口令和可选 TOTP 共同确定。本地 IPC 和启动器依赖当前操作系统用户的可信边界。
+授予 `harness` 等于授予对应 Harness 实例的完整操作权限，包括终端、文件与审批。工作区选择无法隔离主机账户。建议使用专用系统用户或容器。远程应用的身份与权限由签名、服务授权、认证策略和可选 TOTP 共同确定。本地 IPC 和启动器依赖当前操作系统用户的可信边界。
 
 纯隧道默认关闭所有传统入口。Linux 可显式启用兼容文件传输、终端及 TCP 转发，见[权限说明](docs/ACCESS.md)。启用传统终端等于允许通过传统口令登录的客户端执行该系统用户权限下的命令。请勿在未理解差异时开启。
 
-采用 [AGPL-3.0-only](LICENSE)。上游依赖及补丁来源见 [参考版本](docs/INTEGRATIONS.md#参考版本)。
+采用 [AGPL-3.0-only](LICENSE)。上游依赖及配套分支见 [参考版本](docs/INTEGRATIONS.md#参考版本)。
