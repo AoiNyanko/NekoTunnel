@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+base="$(CDPATH='' cd -P -- "$(dirname -- "$0")" && pwd)"
+unset NODE_OPTIONS NODE_PATH
+exec "$base/app/resources/runtime/primary-runtime/dependencies/node/bin/node" "$base/start.mjs" "$@"
