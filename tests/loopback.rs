@@ -95,13 +95,41 @@ async fn broker(tcp: TcpListener, udp: UdpSocket, issuer: sign::SecretKey) -> Re
 #[tokio::test]
 #[ignore = "requires Node.js 22+ and local socket access"]
 async fn cli_and_sdk() -> Result<()> {
+    run("tests/loopback.mjs", &[]).await
+}
+
+#[tokio::test]
+#[ignore = "requires Node.js 22+ and a real 60-second approval expiry"]
+async fn login_modes_and_expiry() -> Result<()> {
+    for mode in ["both", "password", "approve"] {
+        run("tests/login-policy.mjs", &[mode]).await?;
+    }
+    Ok(())
+}
+
+async fn run(script: &str, args: &[&str]) -> Result<()> {
     hbb_common::sodiumoxide::init().unwrap();
     let (root, issuer) = sign::gen_keypair();
-    let tcp = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = tcp.local_addr()?;
-    let udp = UdpSocket::bind(addr).await?;
+    // A free ephemeral TCP port can lie inside a Windows UDP exclusion range.
+    let mut retries = 16;
+    let (tcp, udp, addr) = loop {
+        let tcp = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = tcp.local_addr()?;
+        match UdpSocket::bind(addr).await {
+            Ok(udp) => break (tcp, udp, addr),
+            Err(e)
+                if retries > 0
+                    && (e.kind() == std::io::ErrorKind::AddrInUse
+                        || e.raw_os_error() == Some(10013)) =>
+            {
+                retries -= 1
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
     let mut driver = tokio::process::Command::new("node")
-        .args(["tests/loopback.mjs", &addr.to_string(), &B64.encode(root.0)])
+        .args([script, &addr.to_string(), &B64.encode(root.0)])
+        .args(args)
         .env("NEKO_RUNTIME", env!("CARGO_BIN_EXE_nekotunnel"))
         .env_remove("NEKO_PASSWORD")
         .env_remove("NEKO_OTP")
@@ -109,7 +137,7 @@ async fn cli_and_sdk() -> Result<()> {
         .spawn()?;
     tokio::select! {
         r=broker(tcp,udp,issuer)=>r?,
-        r=timeout(Duration::from_secs(90),driver.wait())=>ensure!(r??.success(),"Node integration failed"),
+        r=timeout(Duration::from_secs(125),driver.wait())=>ensure!(r??.success(),"Node integration failed: {script} {args:?}"),
     }
     Ok(())
 }

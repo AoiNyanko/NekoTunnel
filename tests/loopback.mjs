@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {once} from 'node:events'
 import assert from 'node:assert/strict'
-import {connect,serve,runtimePath} from '../sdk.mjs'
+import {connect,serve,runtimePath,requests} from '../sdk.mjs'
 import {registerStdio} from '../bridge/stdio.mjs'
 import {managed} from '../bridge/managed.mjs'
 import {setTimeout as sleep} from 'node:timers/promises'
@@ -47,6 +47,10 @@ async function ping(){
 try{
   const {public:pub}=JSON.parse(cli(config,...init))
   const {id:peer}=JSON.parse(cli(host,...init,'--host'))
+  for(const mode of ['approve','password','both']){
+    assert.equal(JSON.parse(cli(host,'auth','mode',mode)).auth_mode,mode)
+  }
+  assert.throws(()=>cli(host,'service','nekotunnel.admin','builtin:echo'),/reserved/)
   cli(host,'service','echo','builtin:echo')
   cli(host,'service','harness','scoped:'+ipc)
   cli(host,'service','sample.stdio',stdioIpc)
@@ -92,9 +96,87 @@ try{
     const {checkBridge}=await import('./loopback-dsh.mjs')
     await checkBridge({link,ipc,peer,root})
   }
-  cli(host,'grant',pub,'echo')
-  for(let i=0;i<100 && link.generation<2;i++)await sleep(100)
+  // The local owner may opt one authenticated session into bounded approval.
+  // Neither a wildcard application grant nor a second session inherits that right.
+  const secondConfig=join(root,'requester.json')
+  const requester=JSON.parse(cli(secondConfig,...init))
+  cli(host,'grant',requester.public,'echo')
+  // Reload closes the original session. Wait for managed() to reconnect.
+  for(let i=0;i<100&&link.generation<2;i++)await sleep(100)
   assert.equal(link.generation,2)
+  const auth=()=>JSON.parse(cli(host,'auth','status'))
+  const delegate=auth().sessions.find(s=>s.key===pub)
+  assert.ok(delegate)
+  assert.equal(delegate.delegated,false)
+  await assert.rejects(requests(link),/refused/)
+  cli(host,'requests','delegate',delegate.session)
+  assert.deepEqual((await requests(link)).pending,[])
+  await assert.rejects(requests(link,'refresh_password'),/invalid/)
+  async function manual(decision){
+    const ac=new AbortController()
+    const dial=connect({config:secondConfig,peer,password:'',route:'tcp',signal:ac.signal})
+    const result=dial.then(session=>({session}),error=>({error}))
+    try{
+      let pending
+      for(let i=0;i<80&&!pending;i++){
+        pending=(await requests(link)).pending.find(r=>r.key===requester.public)
+        if(!pending)await sleep(60)
+      }
+      assert.ok(pending)
+      assert.equal(pending.client_id,requester.id)
+      assert.deepEqual(pending.services,['echo'])
+      if(decision==='cancel'){
+        ac.abort()
+        assert.equal((await result).error.name,'AbortError')
+        for(let i=0;i<50&&(await requests(link)).pending.length;i++)await sleep(50)
+        assert.deepEqual((await requests(link)).pending,[])
+        return
+      }
+      const outcomes=await Promise.allSettled([requests(link,decision,pending.id),requests(link,decision,pending.id)])
+      assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,1)
+      const {session,error}=await result
+      if(decision==='deny'){assert.match(error.message,/refused/);return}
+      assert.ok(session)
+      try{
+        const echo=await session.open('echo')
+        echo.destroy()
+        await assert.rejects(requests(session),/refused/)
+      }finally{await session.close()}
+    }finally{ac.abort()}
+  }
+  await manual('approve')
+  await manual('deny')
+  await manual('cancel')
+  const openBeforeRevoke=await link.open('nekotunnel.admin')
+  cli(host,'requests','revoke',delegate.session)
+  openBeforeRevoke.write('{"cmd":"list"}\n')
+  let reply=''
+  openBeforeRevoke.setTimeout(5000,()=>openBeforeRevoke.destroy(Error('revocation response timed out')))
+  // Named pipes do not have a TCP-style write half-close. Admin frames end at LF.
+  for await(const chunk of openBeforeRevoke){
+    reply+=chunk
+    if(reply.includes('\n'))break
+  }
+  openBeforeRevoke.destroy()
+  assert.equal(JSON.parse(reply).ok,false)
+  await assert.rejects(requests(link),/refused/)
+  console.log('PASS manual grant, denial, cancellation, concurrent decisions and revocation on open streams')
+  const extra=await managed({...options,config:secondConfig})
+  try{
+    const online=auth().sessions.find(s=>s.key===requester.public)
+    assert.ok(online)
+    cli(host,'requests','disconnect',online.session)
+    await Promise.race([extra.done,sleep(3500,undefined,{ref:false}).then(()=>{throw Error('forced disconnect did not close')})])
+    assert.equal(extra.generation,1)
+    assert.ok(auth().sessions.some(s=>s.session===delegate.session))
+    assert.ok(!auth().sessions.some(s=>s.key===requester.public))
+    const stream=await ping()
+    stream.destroy()
+    console.log('PASS owner disconnect closes one session without automatic reconnect')
+  }finally{await extra.close()}
+  cli(host,'grant',pub,'echo')
+  for(let i=0;i<100 && link.generation<3;i++)await sleep(100)
+  assert.equal(link.generation,3)
   if(first)assert.equal(first.destroyed,true)
   const second=useIPC?await ping():null
   if(useIPC)await assert.rejects(link.open('harness'))

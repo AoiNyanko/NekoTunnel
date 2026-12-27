@@ -27,12 +27,67 @@ use tokio::{
 };
 
 struct BridgeEntry {
+    dialer: mux::Dialer,
     alive: Arc<AtomicBool>,
     shutdown: Option<oneshot::Sender<()>>,
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 static HANDLES: OnceLock<Mutex<HashMap<u64, BridgeEntry>>> = OnceLock::new();
+type PendingMap = Mutex<HashMap<u64, Option<oneshot::Sender<()>>>>;
+static CONNECTS: OnceLock<PendingMap> = OnceLock::new();
+
+struct PendingConnect(u64);
+impl Drop for PendingConnect {
+    fn drop(&mut self) {
+        if let Some(mut pending) = CONNECTS.get().and_then(|map| map.lock().ok()) {
+            pending.remove(&self.0);
+        }
+    }
+}
+fn pending_connect(id: u64) -> Result<(Option<PendingConnect>, oneshot::Receiver<()>)> {
+    let (tx, rx) = oneshot::channel();
+    if id == 0 {
+        return Ok((None, rx));
+    }
+    let mut pending = CONNECTS
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| anyhow!("connect registry unavailable"))?;
+    anyhow::ensure!(!pending.contains_key(&id), "duplicate connect id");
+    pending.insert(id, Some(tx));
+    Ok((Some(PendingConnect(id)), rx))
+}
+
+/// Cancel an in-flight request by the caller's unique, nonzero connect_id.
+/// A racing successful result is owned by the caller and must still be closed.
+#[no_mangle]
+pub extern "C" fn neko_cancel_connect(id: u64) {
+    if let Some(mut pending) = CONNECTS.get().and_then(|map| map.lock().ok()) {
+        // Keep the ID reserved until its guard drops. A cancelled operation
+        // must not remove the registration of a newly started operation.
+        if let Some(tx) = pending.get_mut(&id).and_then(Option::take) {
+            let _ = tx.send(());
+        }
+    }
+}
+
+#[test]
+fn cancellation_reserves_ids_until_cleanup() {
+    let id = 42;
+    let (guard, mut rx) = pending_connect(id).unwrap();
+    neko_cancel_connect(id);
+    neko_cancel_connect(id);
+    assert_eq!(rx.try_recv(), Ok(()));
+    assert!(pending_connect(id).is_err());
+    drop(guard);
+    let (_next, mut rx) = pending_connect(id).unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+}
+
 static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
 
 fn runtime() -> Result<&'static Runtime> {
@@ -68,6 +123,8 @@ unsafe fn read_c_str(ptr: *const c_char) -> Result<String> {
 
 #[derive(Deserialize)]
 struct ConnectParams {
+    #[serde(default)]
+    connect_id: u64,
     identity_path: String,
     server: String,
     relay: String,
@@ -118,6 +175,7 @@ pub unsafe extern "C" fn neko_connect_bridge(params_json: *const c_char) -> *mut
         let rt = runtime()?;
         let raw = read_c_str(params_json)?;
         let params: ConnectParams = serde_json::from_str(&raw).context("invalid connect params")?;
+        let (_pending, cancel) = pending_connect(params.connect_id)?;
         let _ = Config::ensure_client_identity(Path::new(&params.identity_path))?;
         let mut cfg = Config::load(Path::new(&params.identity_path))?;
         cfg.server = params.server;
@@ -128,33 +186,31 @@ pub unsafe extern "C" fn neko_connect_bridge(params_json: *const c_char) -> *mut
             .service
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "harness".to_owned());
+        anyhow::ensure!(
+            identity::valid_service(&service) && service != crate::approval::ADMIN_SERVICE,
+            "invalid or reserved bridge service"
+        );
 
         let token = hbb_common::sodiumoxide::randombytes::randombytes(32);
         let encoded = hex::encode(&token);
         let (port, path, handle) = rt.block_on(async move {
-            let (mut w, cert, path) = network::dial(&cfg, &params.peer, route)
-                .await
-                .context("rendezvous")?;
-            let handshake_timeout = if params.password.is_empty() {
-                Duration::from_secs(65)
-            } else {
-                Duration::from_secs(15)
+            let connect=async {
+                let (mut w, cert, path) = network::dial(&cfg, &params.peer, route)
+                    .await.context("rendezvous")?;
+                timeout(
+                    crate::approval::login_timeout(params.password.is_empty()),
+                    identity::dial(
+                        &mut w, &cfg, &params.peer, &cert, &params.password, params.otp, false,
+                    ),
+                ).await.context("identity timeout")??;
+                Ok::<_,anyhow::Error>((mux::client(w)?,path))
             };
-            timeout(
-                handshake_timeout,
-                identity::dial(
-                    &mut w,
-                    &cfg,
-                    &params.peer,
-                    &cert,
-                    &params.password,
-                    params.otp,
-                    false,
-                ),
-            )
-            .await
-            .context("identity timeout")??;
-            let dialer = mux::client(w)?;
+            let (dialer,path)=tokio::select!{
+                biased;
+                _=cancel, if params.connect_id!=0=>anyhow::bail!("connection cancelled"),
+                result=connect=>result?,
+            };
+            let admin_dialer=dialer.clone();
             let listener = TcpListener::bind("127.0.0.1:0").await?;
             let port = listener.local_addr()?.port();
             let alive = Arc::new(AtomicBool::new(true));
@@ -189,6 +245,7 @@ pub unsafe extern "C" fn neko_connect_bridge(params_json: *const c_char) -> *mut
             handles().lock().unwrap().insert(
                 handle,
                 BridgeEntry {
+                    dialer:admin_dialer,
                     alive,
                     shutdown: Some(shutdown_tx),
                 },
@@ -227,6 +284,25 @@ async fn loopback_requires_token_and_preserves_payload() {
     assert_eq!(input, b"GET /");
 }
 
+/// List, approve or deny requests on the existing authenticated connection.
+/// Returns a JSON string owned by the caller; release with neko_string_free.
+#[no_mangle]
+pub unsafe extern "C" fn neko_bridge_requests(handle: u64, request: *const c_char) -> *mut c_char {
+    let result = (|| -> Result<serde_json::Value> {
+        let cmd = serde_json::from_str(&read_c_str(request)?)?;
+        let tx = handles()
+            .lock()
+            .map_err(|_| anyhow!("bridge unavailable"))?
+            .get(&handle)
+            .filter(|entry| entry.alive.load(Ordering::SeqCst))
+            .context("bridge closed")?
+            .dialer
+            .clone();
+        runtime()?.block_on(crate::approval::remote_requests(&tx, cmd))
+    })();
+    to_c_json(result.unwrap_or_else(|e| json!({"ok":false,"error":format!("{e:#}")})))
+}
+
 /// Returns `1` if the bridge session is still alive, `0` otherwise.
 #[no_mangle]
 pub extern "C" fn neko_bridge_alive(handle: u64) -> i32 {
@@ -250,7 +326,7 @@ pub extern "C" fn neko_bridge_close(handle: u64) {
     }
 }
 
-/// Free a string returned by `neko_ensure_identity` or `neko_connect_bridge`.
+/// Free a JSON string returned by any NekoTunnel FFI function.
 #[no_mangle]
 pub unsafe extern "C" fn neko_string_free(ptr: *mut c_char) {
     if !ptr.is_null() {

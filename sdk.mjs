@@ -56,9 +56,11 @@ async function launch({config,bin=runtimePath(),otp,signal,onStatus},args,passwo
   delete env.NEKO_OTP
   if(otp)env.NEKO_OTP=otp
   const child=spawn(bin,['--config',config,...args],{env,windowsHide:true,stdio:'pipe'})
+  let ownerDisconnected=false
   const done=new Promise(resolve=>{
     child.once('error',e=>resolve({error:e}))
-    child.once('exit',(code,sig)=>resolve({code,sig}))
+    // Wait for stdout to drain before classifying a deliberate Host close.
+    child.once('close',(code,sig)=>resolve({code,sig,ownerDisconnected}))
   })
   const kill=()=>{if(child.exitCode===null)child.kill()}
   signal?.addEventListener('abort',kill,{once:true})
@@ -72,27 +74,56 @@ async function launch({config,bin=runtimePath(),otp,signal,onStatus},args,passwo
     onStatus?.(line)
   })
   const output=createInterface({input:child.stdout})
-  const ready=new Promise(resolve=>output.on('line',line=>{if(line.startsWith('READY '))resolve()}))
+  output.on('line',line=>{if(line==='CLOSED owner')ownerDisconnected=true})
+  const expected=args[0]==='serve'?'READY registered':'READY ipc'
+  const ready=new Promise(resolve=>output.on('line',line=>{if(line===expected)resolve()}))
+  const wait=args.includes('--request-approval')?110000:45000
   let timer
   try{
     await Promise.race([ready,done.then(r=>{throw r.error??Error(error||'runtime exited')}),
-      new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('runtime startup timed out')),45000)})])
-  }catch(e){kill();await done;throw e}finally{clearTimeout(timer)}
+      new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('runtime startup timed out')),wait)})])
+  }catch(e){kill();await done;signal?.throwIfAborted();throw e}finally{clearTimeout(timer)}
   return {done,close:async()=>{kill();await done}}
 }
 export async function connect(options) {
   const {peer,password,route='auto'}=options
-  if(!/^[A-Za-z0-9_-]{1,64}$/.test(peer)||!password||/[\r\n]/.test(password))throw Error('invalid peer or password')
+  if(!/^[A-Za-z0-9_-]{1,64}$/.test(peer)||typeof password!=='string'||/[\r\n]/.test(password))throw Error('invalid peer or password')
   const dir=windows?null:await mkdtemp(join(tmpdir(),'neko-'))
   const ipc=windows?'\\\\.\\pipe\\neko-'+randomUUID():join(dir,'client.sock')
   const clean=()=>dir?rm(dir,{recursive:true,force:true}):Promise.resolve()
   try{
-    const child=await launch(options,['connect',peer,'--ipc',ipc,'--route',route],password)
+    const args=['connect',peer,'--ipc',ipc,'--route',route]
+    if(password==='')args.push('--request-approval')
+    const child=await launch(options,args,password)
     const done=child.done.finally(clean)
     return {...attach(ipc),done,close:async()=>{await child.close();await done}}
   }catch(e){await clean();throw e}
 }
 export function serve(options){return launch(options,['serve'])}
+
+// A delegated connection can never query the Host secret or change delegates.
+// The Host rechecks the session grant at the point of each decision.
+export async function requests(session,cmd='list',id){
+  if(!['approve','deny','list'].includes(cmd)||
+     (cmd!=='list'&&(!Number.isSafeInteger(id)||id<=0)))throw Error('invalid approval request')
+  const socket=await session.open('nekotunnel.admin')
+  const timer=setTimeout(()=>socket.destroy(Error('approval reply timeout')),6000)
+  try{
+    socket.write(JSON.stringify(cmd==='list'?{cmd}:{cmd,id})+'\n')
+    let line=''
+    socket.setEncoding('utf8')
+    for await(const part of socket){
+      line+=part
+      if(line.length>256*1024)throw Error('oversized approval reply')
+      if(line.includes('\n')){
+        const reply=JSON.parse(line.trim())
+        if(reply?.ok!==true)throw Error(reply?.error??'request denied')
+        return reply
+      }
+    }
+    throw Error('approval stream closed')
+  }finally{clearTimeout(timer);socket.destroy()}
+}
 
 // The endpoint must be registered on the host and in its per-controller grant.
 export async function register(ipc,handler){

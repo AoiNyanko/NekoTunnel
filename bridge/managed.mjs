@@ -36,11 +36,13 @@ export async function managed(options, dial=connect) {
     try{await current?.close()}
     finally{finish();onState('closed',generation)}
   }
-  async function disconnected(link){
+  async function disconnected(link,reason){
     if(stopped||current!==link)return
     current=undefined
+    if(reason?.ownerDisconnected)return close()
     onState('offline',generation)
-    if(!config.otp){
+    // Manual approval is single-use. A disconnect must not silently ask again.
+    if(!config.otp&&config.password!==''){
       for(let n=0;n<retry&&!stopped;n++){
         try{
           await delay(Math.min(8000,500*2**n),undefined,{signal:ac.signal})
@@ -61,7 +63,7 @@ export async function managed(options, dial=connect) {
     current=link
     ++generation
     changes.dispatchEvent(new Event('change'))
-    link.done.then(()=>disconnected(link),()=>disconnected(link))
+    link.done.then(result=>disconnected(link,result),()=>disconnected(link))
     onState('connected',generation)
   }
   signal?.addEventListener('abort',close,{once:true})

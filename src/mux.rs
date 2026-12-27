@@ -1,11 +1,18 @@
 use crate::{
+    approval::{ApprovalHub, Controller, ADMIN_SERVICE},
     identity::{valid_service, Config},
     ipc,
 };
 use anyhow::{bail, ensure, Context, Result};
 use futures::{future::poll_fn, SinkExt, StreamExt};
 use hbb_common::tcp::FramedStream;
-use std::{sync::Arc, task::Poll};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    task::Poll,
+};
 use tokio::{
     io::{self, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream},
     sync::{mpsc, oneshot},
@@ -16,7 +23,17 @@ use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompat
 use yamux::{Connection, Mode};
 
 pub type Channel = Compat<yamux::Stream>;
-pub type Dialer = mpsc::Sender<oneshot::Sender<Channel>>;
+#[derive(Clone)]
+pub struct Dialer {
+    tx: mpsc::Sender<oneshot::Sender<Channel>>,
+    ended_by_host: Arc<AtomicBool>,
+}
+impl Dialer {
+    pub async fn closed(&self) -> bool {
+        self.tx.closed().await;
+        self.ended_by_host.load(Ordering::Acquire)
+    }
+}
 const DEADLINE: Duration = Duration::from_secs(8);
 type Session = Connection<Compat<DuplexStream>>;
 
@@ -77,6 +94,11 @@ fn start(w: FramedStream, mode: Mode) -> Result<Session> {
 pub fn client(w: FramedStream) -> Result<Dialer> {
     let mut mux = start(w, Mode::Client)?;
     let (tx, mut rx) = mpsc::channel::<oneshot::Sender<Channel>>(64);
+    let dialer = Dialer {
+        tx,
+        ended_by_host: Arc::new(AtomicBool::new(false)),
+    };
+    let ended = dialer.ended_by_host.clone();
     tokio::spawn(async move {
         let mut pending = None;
         let result = poll_fn(|cx| -> Poll<Result<()>> {
@@ -85,7 +107,10 @@ pub fn client(w: FramedStream) -> Result<Dialer> {
                     Poll::Ready(None) => return Poll::Ready(Ok(())),
                     Poll::Ready(Some(Err(e))) => return Poll::Ready(Err(e.into())),
                     Poll::Ready(Some(Ok(_))) => {
-                        return Poll::Ready(Err(anyhow::anyhow!("unexpected reverse open")))
+                        // The authenticated Host may only signal an intentional
+                        // close. Never read, execute or forward a reverse stream.
+                        ended.store(true, Ordering::Release);
+                        return Poll::Ready(Ok(()));
                     }
                     Poll::Pending => {}
                 }
@@ -112,13 +137,14 @@ pub fn client(w: FramedStream) -> Result<Dialer> {
             eprintln!("session: {e}")
         }
     });
-    Ok(tx)
+    Ok(dialer)
 }
 pub async fn open(tx: &Dialer, name: &str) -> Result<Channel> {
     ensure!(valid_service(name), "bad service");
     timeout(DEADLINE, async {
         let (send, recv) = oneshot::channel();
-        tx.send(send)
+        tx.tx
+            .send(send)
             .await
             .map_err(|_| anyhow::anyhow!("disconnected"))?;
         let mut stream = recv.await?;
@@ -145,14 +171,43 @@ pub async fn read_name(stream: &mut (impl AsyncRead + Unpin)) -> Result<String> 
     }
     bail!("service name too long")
 }
+async fn local_service_name(stream: &mut (impl AsyncRead + Unpin)) -> Result<Option<String>> {
+    let mut first = [0; 1];
+    if stream.read(&mut first).await? == 0 {
+        return Ok(None);
+    }
+    read_name(&mut first.as_slice().chain(stream))
+        .await
+        .map(Some)
+}
+#[tokio::test]
+async fn only_a_local_close_before_the_first_byte_is_a_clean_cancel() {
+    assert!(local_service_name(&mut &b""[..]).await.unwrap().is_none());
+    assert!(read_name(&mut &b""[..]).await.is_err());
+    assert!(local_service_name(&mut &b"echo"[..]).await.is_err());
+    assert!(local_service_name(&mut &b"\n"[..]).await.is_err());
+    let mut data = &b"echo\npayload"[..];
+    assert_eq!(
+        local_service_name(&mut data).await.unwrap().as_deref(),
+        Some("echo")
+    );
+    assert_eq!(data, b"payload");
+}
 async fn handle(
     mut ch: Channel,
     c: Arc<Config>,
     peer: Arc<str>,
     session: uuid::Uuid,
+    hub: Arc<ApprovalHub>,
 ) -> Result<()> {
     let name = timeout(DEADLINE, read_name(&mut ch)).await??;
-    if !c.allowed(&peer, &name) {
+    if name == ADMIN_SERVICE && hub.delegated(session) {
+        ch.write_all(b"OK\n").await?;
+        ch.flush().await?;
+        crate::approval::handle_admin_conn(ch, hub, Some(session)).await;
+        return Ok(());
+    }
+    if name == ADMIN_SERVICE || !c.allowed(&peer, &name) {
         ch.write_all(b"DENIED\n").await?;
         ch.shutdown().await?;
         return Ok(());
@@ -186,16 +241,34 @@ async fn handle(
     io::copy_bidirectional(&mut ch, &mut local).await?;
     Ok(())
 }
-pub async fn serve(w: FramedStream, c: Arc<Config>, key: String) -> Result<()> {
+pub async fn serve(
+    w: FramedStream,
+    c: Arc<Config>,
+    controller: Controller,
+    hub: Arc<ApprovalHub>,
+) -> Result<()> {
     let mut mux = start(w, Mode::Server)?;
     let mut tasks = JoinSet::new();
-    let peer: Arc<str> = key.into();
-    let session = uuid::Uuid::new_v4();
+    let peer: Arc<str> = controller.key.as_str().into();
+    let mut session = hub.online(controller)?;
     loop {
         tokio::select! {
+            biased;
+            _=&mut session.disconnected=>{
+                tasks.shutdown().await;
+                // A single reverse open is terminal even for early v1 clients.
+                // Flushing it is best-effort; never block an owner disconnect.
+                let _=timeout(Duration::from_millis(750),async {
+                    let mut notice=poll_fn(|cx|mux.poll_new_outbound(cx)).await?.compat();
+                    notice.write_all(b"DISCONNECT\n").await?;
+                    poll_fn(|cx| mux.poll_close(cx)).await?;
+                    Ok::<_,anyhow::Error>(())
+                }).await;
+                return Ok(());
+            }
             value=poll_fn(|cx|mux.poll_next_inbound(cx))=>{
                 let Some(stream)=value else{break};
-                tasks.spawn(handle(stream?.compat(),c.clone(),peer.clone(),session));
+                tasks.spawn(handle(stream?.compat(),c.clone(),peer.clone(),session.id,hub.clone()));
             }
             Some(r)=tasks.join_next(),if !tasks.is_empty()=>{if let Err(e)=r?{eprintln!("service: {e}")}}
         }
@@ -203,15 +276,30 @@ pub async fn serve(w: FramedStream, c: Arc<Config>, key: String) -> Result<()> {
     Ok(())
 }
 pub async fn bridge(mut local: impl AsyncRead + AsyncWrite + Unpin, tx: Dialer) -> Result<()> {
-    let name = timeout(DEADLINE, read_name(&mut local)).await??;
+    // Local pipe probes and cancelled opens can close before sending anything.
+    // No remote stream is allocated for them. Partial frames still fail.
+    let Some(name) = timeout(DEADLINE, local_service_name(&mut local))
+        .await?
+        .context("reading local service name")?
+    else {
+        return Ok(());
+    };
     let mut ch = match open(&tx, &name).await {
         Ok(s) => s,
         Err(e) => {
-            local.write_all(b"DENIED\n").await?;
-            return Err(e);
+            local
+                .write_all(b"DENIED\n")
+                .await
+                .context("sending local refusal")?;
+            return Err(e.context("opening remote service"));
         }
     };
-    local.write_all(b"OK\n").await?;
-    io::copy_bidirectional(&mut local, &mut ch).await?;
+    local
+        .write_all(b"OK\n")
+        .await
+        .context("acknowledging local service")?;
+    io::copy_bidirectional(&mut local, &mut ch)
+        .await
+        .context("forwarding service stream")?;
     Ok(())
 }

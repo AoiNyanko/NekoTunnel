@@ -52,6 +52,24 @@ test('one-time code is never reused and refusal stops retrying',async()=>{
   }
 })
 
+test('an explicit Host disconnect never redials a retained password',async()=>{
+  const first=link()
+  let attempts=0
+  const session=await managed({password:'test-only'},async()=>{attempts++;return first})
+  first.close({ownerDisconnected:true})
+  await session.done
+  assert.equal(attempts,1)
+})
+
+test('a manual grant never generates an automatic second prompt',async()=>{
+  const first=link()
+  let attempts=0
+  const session=await managed({password:''},async()=>{attempts++;return first})
+  first.close()
+  await session.done
+  assert.equal(attempts,1)
+})
+
 test('abort cancels pending backoff and closes exactly once',async()=>{
   const controller=new AbortController()
   const first=link()

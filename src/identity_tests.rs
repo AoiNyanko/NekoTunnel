@@ -123,7 +123,9 @@ async fn classic(s: Config, mut lr: rd::LoginRequest, policy: u64) -> Result<Wir
     let pk = s.pk()?;
     let id = s.id.clone();
     tokio::spawn(async move {
-        if let Ok(Access::Legacy(l)) = accept(&mut a, &s, &Attempts::default(), policy).await {
+        if let Ok(Access::Legacy(l, _lease)) =
+            accept(&mut a, &s, &Attempts::default(), policy).await
+        {
             let _ = crate::legacy::serve(a, Arc::new(s), *l).await;
         }
     });

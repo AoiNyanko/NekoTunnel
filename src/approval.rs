@@ -1,66 +1,119 @@
-//! Random temporary password & manual owner-approval queue (RustDesk-compatible
-//! default: accept temporary/fixed password OR explicit owner approval via CLI,
-//! desktop UI, or an authorized online device).
+//! Owner-only local management and session-scoped delegated approvals.
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 #[cfg(windows)]
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     path::Path,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     sync::oneshot,
     time::timeout,
 };
+use uuid::Uuid;
 
 const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz";
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
+pub const ADMIN_SERVICE: &str = "nekotunnel.admin";
+const IPC_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub fn login_timeout(manual: bool) -> Duration {
+    if manual {
+        APPROVAL_TIMEOUT + Duration::from_secs(5)
+    } else {
+        Duration::from_secs(15)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthMode {
-    /// Default RustDesk mode: either password (temp or fixed) OR manual approve.
     #[default]
     Both,
-    /// Only password (temp or fixed); manual approval disabled.
     Password,
-    /// Only manual approval; password ignored.
     Approve,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PendingInfo {
-    pub id: u64,
+#[derive(Clone, Serialize)]
+pub struct Controller {
     pub key: String,
-    pub age_secs: u64,
+    pub client_id: String,
+    pub services: Vec<String>,
+    #[serde(skip)]
+    pub temporary: Option<u64>,
 }
 
-struct PendingEntry {
-    key: String,
+struct Pending {
+    who: Controller,
     created: Instant,
     tx: oneshot::Sender<bool>,
 }
-
+struct Online {
+    who: Controller,
+    delegated: bool,
+    disconnect: oneshot::Sender<()>,
+}
+struct State {
+    password: String,
+    generation: u64,
+    temporary_uses: usize,
+    pending: BTreeMap<u64, Pending>,
+    sessions: BTreeMap<Uuid, Online>,
+}
+impl State {
+    fn rotate(&mut self) {
+        self.password = generate_temp_password();
+        self.generation += 1;
+        self.temporary_uses = 0;
+    }
+}
 pub struct ApprovalHub {
     host_id: String,
-    temp_password: Mutex<String>,
-    pending: Mutex<BTreeMap<u64, PendingEntry>>,
-    next_id: AtomicU64,
+    mode: AuthMode,
+    state: Mutex<State>,
+}
+
+/// Owned by the mux loop, never by a stream or the controller's persistent identity.
+pub struct SessionGuard {
+    pub id: Uuid,
+    hub: Arc<ApprovalHub>,
+    _lease: Option<TemporaryLease>,
+    pub(crate) disconnected: oneshot::Receiver<()>,
+}
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        self.hub.state.lock().unwrap().sessions.remove(&self.id);
+    }
+}
+
+/// Legacy and benchmark connections also count towards password rotation,
+/// without becoming eligible to manage other connections.
+pub struct TemporaryLease {
+    hub: Arc<ApprovalHub>,
+    generation: u64,
+}
+impl Drop for TemporaryLease {
+    fn drop(&mut self) {
+        let mut state = self.hub.state.lock().unwrap();
+        if self.generation == state.generation {
+            state.temporary_uses -= 1;
+            if state.temporary_uses == 0 {
+                state.rotate();
+            }
+        }
+    }
 }
 
 pub fn generate_temp_password() -> String {
+    use hbb_common::rand::Rng;
+    let mut rng = hbb_common::rand::thread_rng();
     (0..8)
-        .map(|_| {
-            let idx = (hbb_common::rand::random::<u32>() as usize) % ALPHABET.len();
-            ALPHABET[idx] as char
-        })
+        .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
         .collect()
 }
 
@@ -81,215 +134,483 @@ pub fn admin_ipc_endpoint(config_path: &Path) -> String {
 
 impl ApprovalHub {
     pub fn new(host_id: String) -> Arc<Self> {
+        Self::with_mode(host_id, AuthMode::Both)
+    }
+    pub fn with_mode(host_id: String, mode: AuthMode) -> Arc<Self> {
         Arc::new(Self {
             host_id,
-            temp_password: Mutex::new(generate_temp_password()),
-            pending: Mutex::new(BTreeMap::new()),
-            next_id: AtomicU64::new(1),
+            mode,
+            state: Mutex::new(State {
+                password: generate_temp_password(),
+                generation: 1,
+                temporary_uses: 0,
+                pending: BTreeMap::new(),
+                sessions: BTreeMap::new(),
+            }),
         })
     }
-
-    pub fn temp_password(&self) -> String {
-        self.temp_password.lock().unwrap().clone()
+    pub fn temporary(&self) -> (String, u64) {
+        let state = self.state.lock().unwrap();
+        (state.password.clone(), state.generation)
     }
-
-    pub fn refresh_password(&self) -> String {
-        let next = generate_temp_password();
-        *self.temp_password.lock().unwrap() = next.clone();
-        next
+    pub fn lease(self: &Arc<Self>, generation: u64) -> Result<TemporaryLease> {
+        let mut state = self.state.lock().unwrap();
+        ensure!(
+            self.mode != AuthMode::Approve && generation == state.generation,
+            "temporary password expired"
+        );
+        state.temporary_uses += 1;
+        Ok(TemporaryLease {
+            hub: self.clone(),
+            generation,
+        })
     }
-
-    pub fn list(&self) -> Vec<PendingInfo> {
-        self.pending
+    pub fn online(self: &Arc<Self>, who: Controller) -> Result<SessionGuard> {
+        let lease = who
+            .temporary
+            .map(|generation| self.lease(generation))
+            .transpose()?;
+        let mut state = self.state.lock().unwrap();
+        let id = Uuid::new_v4();
+        let (disconnect, disconnected) = oneshot::channel();
+        state.sessions.insert(
+            id,
+            Online {
+                who,
+                disconnect,
+                delegated: false,
+            },
+        );
+        Ok(SessionGuard {
+            id,
+            _lease: lease,
+            disconnected,
+            hub: self.clone(),
+        })
+    }
+    pub fn delegated(&self, id: Uuid) -> bool {
+        self.state
             .lock()
             .unwrap()
-            .iter()
-            .map(|(id, e)| PendingInfo {
-                id: *id,
-                key: e.key.clone(),
-                age_secs: e.created.elapsed().as_secs(),
-            })
-            .collect()
+            .sessions
+            .get(&id)
+            .is_some_and(|s| s.delegated)
     }
-
-    pub fn decide(&self, id: u64, allow: bool) -> bool {
-        let entry = self.pending.lock().unwrap().remove(&id);
-        if let Some(e) = entry {
-            let _ = e.tx.send(allow);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Wait for owner approval (up to `APPROVAL_TIMEOUT`). Automatically removes
-    /// the pending entry if timed out or cancelled.
-    pub async fn request(&self, client_key: String) -> bool {
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+    pub async fn request(&self, who: Controller) -> bool {
         let (tx, rx) = oneshot::channel();
-        {
-            let mut map = self.pending.lock().unwrap();
-            if map.len() >= 16 {
+        let id = {
+            let mut state = self.state.lock().unwrap();
+            if state.pending.len() >= 16 {
                 return false;
             }
-            map.insert(
+            // Keep IDs exact for JS/Dart. A command from a previous Host must not
+            // accidentally approve the first request after a restart.
+            let id = loop {
+                let id = hbb_common::rand::random::<u64>() >> 12;
+                if id != 0 && !state.pending.contains_key(&id) {
+                    break id;
+                }
+            };
+            state.pending.insert(
                 id,
-                PendingEntry {
-                    key: client_key.clone(),
+                Pending {
+                    who,
                     created: Instant::now(),
                     tx,
                 },
             );
-        }
-        eprintln!("APPROVAL_REQUEST id={id} key={client_key}");
+            id
+        };
+        eprintln!("APPROVAL_REQUEST id={id}");
         struct Cleanup<'a>(&'a ApprovalHub, u64);
         impl Drop for Cleanup<'_> {
             fn drop(&mut self) {
-                self.0.pending.lock().unwrap().remove(&self.1);
+                self.0.state.lock().unwrap().pending.remove(&self.1);
             }
         }
         let _guard = Cleanup(self, id);
         matches!(timeout(APPROVAL_TIMEOUT, rx).await, Ok(Ok(true)))
     }
+
+    // Authorization, expiry, revocation and first-writer-wins are checked under
+    // the same lock, including for streams opened before a revocation.
+    fn execute(&self, session: Option<Uuid>, cmd: AdminCmd) -> Result<Value> {
+        let mut state = self.state.lock().unwrap();
+        let delegate = if let Some(sid) = session {
+            let online = state
+                .sessions
+                .get(&sid)
+                .filter(|s| s.delegated)
+                .context("not delegated")?;
+            ensure!(
+                matches!(
+                    cmd,
+                    AdminCmd::List | AdminCmd::Approve { .. } | AdminCmd::Deny { .. }
+                ),
+                "owner only"
+            );
+            Some(online.who.clone())
+        } else {
+            None
+        };
+        let visible = |p: &Pending| {
+            p.created.elapsed() < APPROVAL_TIMEOUT
+                && !p.tx.is_closed()
+                && delegate.as_ref().is_none_or(|d| {
+                    d.key != p.who.key
+                        && (d.client_id.is_empty() || d.client_id != p.who.client_id)
+                        && p.who.services.iter().all(|name| d.services.contains(name))
+                })
+        };
+        match cmd {
+            AdminCmd::Status | AdminCmd::List => {
+                let pending: Vec<_> = state
+                    .pending
+                    .iter()
+                    .filter(|(_, p)| visible(p))
+                    .map(|(id, p)| {
+                        let mut item = json!(p.who);
+                        item["id"] = json!(id);
+                        item["age_secs"] = json!(p.created.elapsed().as_secs());
+                        item
+                    })
+                    .collect();
+                if matches!(cmd, AdminCmd::List) {
+                    return Ok(json!({"ok":true,"pending":pending}));
+                }
+                let sessions: Vec<_> = state
+                    .sessions
+                    .iter()
+                    .map(|(id, s)| {
+                        let mut item = json!(s.who);
+                        item["session"] = json!(id.to_string());
+                        item["delegated"] = json!(s.delegated);
+                        item
+                    })
+                    .collect();
+                let mut result = json!({"ok":true,"id":self.host_id,"auth_mode":self.mode,"pending":pending,"sessions":sessions});
+                if self.mode != AuthMode::Approve {
+                    result["temp_password"] = json!(state.password);
+                }
+                Ok(result)
+            }
+            AdminCmd::RefreshPassword => {
+                ensure!(self.mode != AuthMode::Approve, "password login disabled");
+                state.rotate();
+                Ok(json!({"ok":true,"temp_password":state.password}))
+            }
+            AdminCmd::Approve { id } | AdminCmd::Deny { id } => {
+                let allow = matches!(cmd, AdminCmd::Approve { .. });
+                ensure!(
+                    state.pending.get(&id).is_some_and(visible),
+                    "request not found"
+                );
+                let p = state.pending.remove(&id).context("request not found")?;
+                ensure!(p.tx.send(allow).is_ok(), "request expired");
+                Ok(json!({"ok":true,"id":id,"decision":if allow{"approved"}else{"denied"}}))
+            }
+            AdminCmd::Disconnect { session } => {
+                let id = Uuid::parse_str(&session)?;
+                let online = state.sessions.remove(&id).context("session not found")?;
+                // Revocation and removal are atomic. No stream can make a decision
+                // while the mux is draining this session's shutdown notification.
+                online
+                    .disconnect
+                    .send(())
+                    .map_err(|_| anyhow::anyhow!("session closed"))?;
+                Ok(json!({"ok":true,"session":session}))
+            }
+            AdminCmd::Delegate { ref session } | AdminCmd::Revoke { ref session } => {
+                let id = Uuid::parse_str(session)?;
+                let s = state.sessions.get_mut(&id).context("session not found")?;
+                s.delegated = matches!(cmd, AdminCmd::Delegate { .. });
+                Ok(json!({"ok":true,"session":session,"delegated":s.delegated}))
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
-struct AdminCmd {
-    cmd: String,
-    #[serde(default)]
-    id: Option<u64>,
+#[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
+enum AdminCmd {
+    Status,
+    RefreshPassword,
+    List,
+    Approve { id: u64 },
+    Deny { id: u64 },
+    Delegate { session: String },
+    Revoke { session: String },
+    Disconnect { session: String },
 }
 
-async fn handle_admin_conn<S>(stream: S, hub: Arc<ApprovalHub>)
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    let (r, mut w) = tokio::io::split(stream);
-    let mut line = String::new();
-    let mut reader = BufReader::new(r);
-    if reader.read_line(&mut line).await.is_err() {
-        return;
-    }
-    let reply = match serde_json::from_str::<AdminCmd>(line.trim()) {
-        Ok(c) => match c.cmd.as_str() {
-            "status" => serde_json::json!({
-                "ok": true,
-                "id": hub.host_id,
-                "temp_password": hub.temp_password(),
-                "pending": hub.list(),
-            }),
-            "refresh_password" => serde_json::json!({
-                "ok": true,
-                "temp_password": hub.refresh_password(),
-            }),
-            "list" => serde_json::json!({
-                "ok": true,
-                "pending": hub.list(),
-            }),
-            "approve" => match c.id {
-                Some(id) if hub.decide(id, true) => serde_json::json!({"ok": true, "id": id, "decision": "approved"}),
-                _ => serde_json::json!({"ok": false, "error": "request not found"}),
-            },
-            "deny" => match c.id {
-                Some(id) if hub.decide(id, false) => serde_json::json!({"ok": true, "id": id, "decision": "denied"}),
-                _ => serde_json::json!({"ok": false, "error": "request not found"}),
-            },
-            _ => serde_json::json!({"ok": false, "error": "unknown command"}),
-        },
-        Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}),
-    };
-    let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
-    let _ = w.flush().await;
-}
-
-/// Serve local user-private admin IPC for `nekotunnel requests` and `auth`.
-#[cfg(unix)]
-pub async fn serve_admin(endpoint: String, hub: Arc<ApprovalHub>) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::remove_file(&endpoint);
-    let listener = tokio::net::UnixListener::bind(&endpoint)?;
-    std::fs::set_permissions(&endpoint, std::fs::Permissions::from_mode(0o600))?;
-    loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            continue;
-        };
-        let hub = hub.clone();
-        tokio::spawn(handle_admin_conn(stream, hub));
-    }
-}
-
-#[cfg(windows)]
-pub async fn serve_admin(endpoint: String, hub: Arc<ApprovalHub>) -> Result<()> {
-    use tokio::net::windows::named_pipe::ServerOptions;
-    let mut server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .reject_remote_clients(true)
-        .create(&endpoint)?;
-    loop {
-        server.connect().await?;
-        let connected = server;
-        server = ServerOptions::new()
-            .reject_remote_clients(true)
-            .create(&endpoint)?;
-        let hub = hub.clone();
-        tokio::spawn(handle_admin_conn(connected, hub));
-    }
-}
-
-async fn exchange_admin<S>(mut stream: S, payload: serde_json::Value) -> Result<serde_json::Value>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    stream
-        .write_all(format!("{payload}\n").as_bytes())
+async fn line<T: AsyncRead + Unpin>(s: T, limit: u64) -> Result<Vec<u8>> {
+    let mut b = Vec::new();
+    BufReader::new(s.take(limit))
+        .read_until(b'\n', &mut b)
         .await?;
+    ensure!(b.last() == Some(&b'\n'), "invalid admin frame");
+    Ok(b)
+}
+pub async fn handle_admin_conn<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    hub: Arc<ApprovalHub>,
+    session: Option<Uuid>,
+) {
+    let _ = timeout(IPC_TIMEOUT, async {
+        let request = line(&mut stream, 2048).await?;
+        let reply = match serde_json::from_slice(&request) {
+            Ok(cmd) => hub
+                .execute(session, cmd)
+                .unwrap_or_else(|e| json!({"ok":false,"error":e.to_string()})),
+            Err(_) => json!({"ok":false,"error":"invalid command"}),
+        };
+        stream.write_all(format!("{reply}\n").as_bytes()).await?;
+        stream.shutdown().await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+}
+
+/// Bind before registration. A second runtime may not replace a live socket.
+pub fn admin_listener(
+    endpoint: String,
+    hub: Arc<ApprovalHub>,
+) -> Result<impl std::future::Future<Output = Result<()>>> {
+    #[cfg(unix)]
+    let (listener, guard) = {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+        if let Ok(meta) = std::fs::symlink_metadata(&endpoint) {
+            ensure!(
+                meta.file_type().is_socket()
+                    && meta.uid() == std::fs::metadata("/proc/self")?.uid(),
+                "unsafe admin socket"
+            );
+            match std::os::unix::net::UnixStream::connect(&endpoint) {
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    std::fs::remove_file(&endpoint)?
+                }
+                _ => anyhow::bail!("admin socket already in use"),
+            }
+        }
+        let server = tokio::net::UnixListener::bind(&endpoint)?;
+        std::fs::set_permissions(&endpoint, std::fs::Permissions::from_mode(0o600))?;
+        (server, crate::ipc::Cleanup(endpoint))
+    };
+    #[cfg(windows)]
+    let mut listener = crate::ipc::pipe(&endpoint, true)?;
+    Ok(async move {
+        #[cfg(unix)]
+        let _guard = guard;
+        let mut tasks = tokio::task::JoinSet::new();
+        loop {
+            #[cfg(unix)]
+            let accept = async { listener.accept().await.map(|(s, _)| s) };
+            #[cfg(windows)]
+            let accept = async {
+                listener.connect().await?;
+                Ok::<_, anyhow::Error>(std::mem::replace(
+                    &mut listener,
+                    crate::ipc::pipe(&endpoint, false)?,
+                ))
+            };
+            tokio::select! {
+                stream=accept,if tasks.len()<32=>{tasks.spawn(handle_admin_conn(stream?,hub.clone(),None));}
+                Some(_)=tasks.join_next(),if !tasks.is_empty()=>{}
+            }
+        }
+    })
+}
+
+async fn exchange_admin<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    payload: Value,
+) -> Result<Value> {
+    stream.write_all(format!("{payload}\n").as_bytes()).await?;
     stream.flush().await?;
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader.read_line(&mut line).await?;
-    let val: serde_json::Value = serde_json::from_str(line.trim())?;
+    let val: Value = serde_json::from_slice(&line(stream, 256 * 1024).await?)?;
     ensure!(
-        val.get("ok").and_then(|v| v.as_bool()) == Some(true),
+        val.get("ok").and_then(Value::as_bool) == Some(true),
         "{}",
         val.get("error")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .unwrap_or("admin command failed")
     );
     Ok(val)
 }
-
-pub async fn send_admin(config_path: &Path, payload: serde_json::Value) -> Result<serde_json::Value> {
+pub async fn send_admin(config_path: &Path, payload: Value) -> Result<Value> {
     let ep = admin_ipc_endpoint(config_path);
-    #[cfg(unix)]
-    let stream = tokio::net::UnixStream::connect(&ep)
-        .await
-        .with_context(|| format!("host admin IPC unavailable at {ep} (is `nekotunnel serve` running?)"))?;
-    #[cfg(windows)]
-    let stream = tokio::net::windows::named_pipe::ClientOptions::new()
-        .open(&ep)
-        .with_context(|| format!("host admin IPC unavailable at {ep} (is `nekotunnel serve` running?)"))?;
-    exchange_admin(stream, payload).await
+    let stream = crate::ipc::dial(&ep).await.with_context(|| {
+        format!("host admin IPC unavailable at {ep} (is nekotunnel serve running?)")
+    })?;
+    timeout(IPC_TIMEOUT, exchange_admin(stream, payload)).await?
+}
+pub async fn remote_requests(tx: &crate::mux::Dialer, payload: Value) -> Result<Value> {
+    let cmd: AdminCmd = serde_json::from_value(payload.clone())?;
+    ensure!(
+        matches!(
+            cmd,
+            AdminCmd::List | AdminCmd::Approve { .. } | AdminCmd::Deny { .. }
+        ),
+        "owner only"
+    );
+    let stream = crate::mux::open(tx, ADMIN_SERVICE).await?;
+    timeout(IPC_TIMEOUT, exchange_admin(stream, payload)).await?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    fn client(id: &str, services: &[&str]) -> Controller {
+        Controller {
+            key: format!("pub-{id}"),
+            client_id: id.to_owned(),
+            services: services.iter().map(|s| s.to_string()).collect(),
+            temporary: None,
+        }
+    }
+    async fn request(
+        hub: &Arc<ApprovalHub>,
+        who: Controller,
+    ) -> (u64, tokio::task::JoinHandle<bool>) {
+        let key = who.key.clone();
+        let shared = hub.clone();
+        let task = tokio::spawn(async move { shared.request(who).await });
+        let id = timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(id) = hub
+                    .state
+                    .lock()
+                    .unwrap()
+                    .pending
+                    .iter()
+                    .find_map(|(id, p)| (p.who.key == key).then_some(*id))
+                {
+                    break id;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        (id, task)
+    }
     #[tokio::test]
-    async fn temp_password_and_approval_round_trip() {
-        let hub = ApprovalHub::new("123456789".into());
-        let p1 = hub.temp_password();
-        assert_eq!(p1.len(), 8);
-        let p2 = hub.refresh_password();
-        assert_eq!(p2.len(), 8);
-
-        let h2 = hub.clone();
-        let req = tokio::spawn(async move { h2.request("client-pub-1".into()).await });
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        let list = hub.list();
-        assert_eq!(list.len(), 1);
-        assert!(hub.decide(list[0].id, true));
-        assert!(req.await.unwrap());
-        assert!(hub.list().is_empty());
+    async fn approval_lifetime_and_single_decision() {
+        let hub = ApprovalHub::new("host".into());
+        let (id, waiting) = request(&hub, client("a", &["harness"])).await;
+        let data = hub.execute(None, AdminCmd::Status).unwrap();
+        assert_eq!(data["pending"][0]["client_id"], "a");
+        assert_eq!(data["pending"][0]["services"][0], "harness");
+        assert_eq!(data["temp_password"].as_str().unwrap().len(), 8);
+        hub.execute(None, AdminCmd::Approve { id }).unwrap();
+        assert!(hub.execute(None, AdminCmd::Deny { id }).is_err());
+        assert!(waiting.await.unwrap());
+        let (id, waiting) = request(&hub, client("b", &["harness"])).await;
+        waiting.abort();
+        let _ = waiting.await;
+        assert!(hub.execute(None, AdminCmd::Approve { id }).is_err());
+        let (id, waiting) = request(&hub, client("c", &["harness"])).await;
+        hub.state
+            .lock()
+            .unwrap()
+            .pending
+            .get_mut(&id)
+            .unwrap()
+            .created -= APPROVAL_TIMEOUT;
+        assert!(hub.execute(None, AdminCmd::Approve { id }).is_err());
+        waiting.abort();
+    }
+    #[tokio::test]
+    async fn delegation_is_scoped_rechecked_and_never_inherited() {
+        let hub = ApprovalHub::new("host".into());
+        let who = client("a", &["harness"]);
+        let session = hub.online(who.clone()).unwrap();
+        let sid = Some(session.id);
+        let (my_id, own) = request(&hub, who.clone()).await;
+        let (wider_id, wider) = request(&hub, client("b", &["harness", "files.v2"])).await;
+        let (id, other) = request(&hub, client("c", &["harness"])).await;
+        assert!(hub.execute(sid, AdminCmd::List).is_err());
+        let grant = || AdminCmd::Delegate {
+            session: session.id.to_string(),
+        };
+        hub.execute(None, grant()).unwrap();
+        assert!(hub.execute(sid, grant()).is_err());
+        assert!(hub.execute(sid, AdminCmd::Status).is_err());
+        assert!(hub
+            .execute(
+                sid,
+                AdminCmd::Disconnect {
+                    session: session.id.to_string()
+                }
+            )
+            .is_err());
+        assert!(hub.execute(sid, AdminCmd::RefreshPassword).is_err());
+        assert!(hub.execute(sid, AdminCmd::Approve { id: my_id }).is_err());
+        assert!(hub.execute(sid, AdminCmd::Deny { id: wider_id }).is_err());
+        let list = hub.execute(sid, AdminCmd::List).unwrap();
+        assert!(list.get("temp_password").is_none());
+        assert_eq!(list["pending"].as_array().unwrap().len(), 1);
+        assert_eq!(list["pending"][0]["id"], id);
+        hub.execute(
+            None,
+            AdminCmd::Revoke {
+                session: session.id.to_string(),
+            },
+        )
+        .unwrap();
+        assert!(hub.execute(sid, AdminCmd::Approve { id }).is_err());
+        hub.execute(None, grant()).unwrap();
+        hub.execute(sid, AdminCmd::Deny { id }).unwrap();
+        assert!(!other.await.unwrap());
+        drop(session);
+        assert!(hub.execute(sid, AdminCmd::List).is_err());
+        let next = hub.online(who).unwrap();
+        assert!(!hub.delegated(next.id));
+        own.abort();
+        wider.abort();
+    }
+    #[test]
+    fn last_temporary_session_rotates_its_own_generation_only() {
+        let hub = ApprovalHub::new("host".into());
+        let mut who = client("a", &["harness"]);
+        let first = hub.temporary();
+        who.temporary = Some(first.1);
+        let one = hub.online(who.clone()).unwrap();
+        let two = hub.online(who.clone()).unwrap();
+        drop(one);
+        assert_eq!(first, hub.temporary());
+        drop(two);
+        assert_ne!(first.1, hub.temporary().1);
+        assert!(hub.online(who.clone()).is_err());
+        who.temporary = Some(hub.temporary().1);
+        let online = hub.online(who).unwrap();
+        hub.execute(None, AdminCmd::RefreshPassword).unwrap();
+        let explicit = hub.temporary();
+        drop(online);
+        assert_eq!(hub.temporary(), explicit);
+    }
+    #[test]
+    fn mixed_uses_rotate_once_and_approval_only_never_exposes_a_password() {
+        let h = ApprovalHub::new("host".into());
+        let (_, g) = h.temporary();
+        let legacy = h.lease(g).unwrap();
+        let online = h
+            .online(Controller {
+                key: "k".into(),
+                client_id: "c".into(),
+                temporary: Some(g),
+                services: vec!["echo".into()],
+            })
+            .unwrap();
+        drop(online);
+        assert_eq!(h.temporary().1, g);
+        drop(legacy);
+        assert_ne!(h.temporary().1, g);
+        let owner = ApprovalHub::with_mode("host".into(), AuthMode::Approve);
+        let status = owner.execute(None, AdminCmd::Status).unwrap();
+        assert_eq!(status["auth_mode"], "approve");
+        assert!(status.get("temp_password").is_none());
+        assert!(owner.execute(None, AdminCmd::RefreshPassword).is_err());
+        assert!(owner.lease(owner.temporary().1).is_err());
     }
 }

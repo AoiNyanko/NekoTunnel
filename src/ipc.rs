@@ -14,15 +14,58 @@ pub async fn dial(path: &str) -> Result<tokio::net::UnixStream> {
 }
 #[cfg(windows)]
 pub async fn dial(path: &str) -> Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    use tokio::net::windows::named_pipe::ClientOptions;
+    use tokio::time::{sleep, Duration, Instant};
+    use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
     ensure!(
         path.starts_with(r"\\.\pipe\neko-"),
         "only local Neko pipes are allowed"
     );
-    Ok(tokio::net::windows::named_pipe::ClientOptions::new().open(path)?)
+    // During a burst, all pipe instances may be taken before the server
+    // creates the next one. Retry only this pre-connect error. Once a handle
+    // exists, neither the session preamble nor application data is replayed.
+    let until = Instant::now() + Duration::from_secs(2);
+    let mut delay = Duration::from_millis(5);
+    loop {
+        match ClientOptions::new().open(path) {
+            Err(e)
+                if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && Instant::now() < until =>
+            {
+                sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_millis(40));
+            }
+            result => return Ok(result?),
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+#[tokio::test]
+async fn busy_pipe_waits_for_the_next_instance_before_sending() -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::time::{timeout, Duration};
+    let path = format!(r"\\.\pipe\neko-{}", uuid::Uuid::new_v4());
+    let first = pipe(&path, true)?;
+    let _occupied = dial(&path).await?;
+    first.connect().await?;
+    let next = dial(&path);
+    tokio::pin!(next);
+    assert!(timeout(Duration::from_millis(80), &mut next).await.is_err());
+    let mut second = pipe(&path, false)?;
+    let mut client = timeout(Duration::from_secs(2), next).await??;
+    second.connect().await?;
+    client.write_all(b"ping").await?;
+    let mut message = [0; 4];
+    second.read_exact(&mut message).await?;
+    assert_eq!(&message, b"ping");
+    Ok(())
 }
 
 #[cfg(windows)]
-fn pipe(path: &str, first: bool) -> Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+pub(crate) fn pipe(
+    path: &str,
+    first: bool,
+) -> Result<tokio::net::windows::named_pipe::NamedPipeServer> {
     use tokio::net::windows::named_pipe::ServerOptions;
     use windows_sys::Win32::{
         Foundation::LocalFree,
@@ -65,7 +108,7 @@ fn pipe(path: &str, first: bool) -> Result<tokio::net::windows::named_pipe::Name
     }
 }
 #[cfg(unix)]
-struct Cleanup(String);
+pub(crate) struct Cleanup(pub(crate) String);
 #[cfg(unix)]
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -96,8 +139,14 @@ pub async fn listen(path: &str, tx: Dialer) -> Result<()> {
         };
         tokio::select! {
             s=accept, if tasks.len()<128=>{tasks.spawn(bridge(s?,tx.clone()));}
-            Some(r)=tasks.join_next(), if !tasks.is_empty()=>{ if let Err(e)=r?{eprintln!("ipc: {e}")} }
-            _=tx.closed()=>anyhow::bail!("session closed"),
+            Some(r)=tasks.join_next(), if !tasks.is_empty()=>{ if let Err(e)=r?{eprintln!("ipc: {e:#}")} }
+            by_host=tx.closed()=>{
+                if by_host {
+                    println!("CLOSED owner");
+                    return Ok(());
+                }
+                anyhow::bail!("session closed")
+            },
             _=tokio::signal::ctrl_c()=>return Ok(())
         }
     }

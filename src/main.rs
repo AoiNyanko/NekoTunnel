@@ -114,6 +114,9 @@ enum Command {
         peer: String,
         #[arg(long)]
         ipc: String,
+        /// Ask the owner to admit this connection instead of reading a password.
+        #[arg(long)]
+        request_approval: bool,
         #[arg(long, value_enum, default_value = "auto")]
         route: network::Route,
     },
@@ -194,15 +197,11 @@ async fn serve(path: &Path) -> Result<()> {
         let mut c = Arc::new(Config::load(path)?);
         ensure!(c.can_serve(), "create a host config with init --host");
         let (tx, mut rx) = mpsc::channel(16);
-        let hub = approval::ApprovalHub::new(c.id.clone());
+        let hub = approval::ApprovalHub::with_mode(c.id.clone(), c.auth_mode);
         let admin_ep = approval::admin_ipc_endpoint(path);
-        let admin_hub = hub.clone();
-        let admin_task = tokio::spawn(async move {
-            if let Err(e) = approval::serve_admin(admin_ep, admin_hub).await {
-                eprintln!("admin ipc: {e}");
-            }
-        });
-        println!("READY temp_password={}", hub.temp_password());
+        let admin = approval::admin_listener(admin_ep, hub.clone())?;
+        tokio::pin!(admin);
+        // Obtain the temporary password via the local owner-only IPC, never via logs.
         let listener = network::listen(c.clone(), tx);
         tokio::pin!(listener);
         let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -210,12 +209,13 @@ async fn serve(path: &Path) -> Result<()> {
         loop {
             tokio::select! {
                 _=tokio::signal::ctrl_c()=>return Ok(()),
+                result=&mut admin=>return result.context("admin IPC"),
                 _=tick.tick()=>{
                     let next=Config::load(path)?;
                     if *c!=next{
                         eprintln!("policy changed; closing sessions");
                         sessions.shutdown().await;
-                        if !next.can_serve()||!c.same_registration(&next){break}
+                        if !next.can_serve()||!c.same_registration(&next)||c.auth_mode!=next.auth_mode{break}
                         // A service ACL change must not discard the registered UDP mapping.
                         c=Arc::new(next);
                     }
@@ -228,9 +228,9 @@ async fn serve(path: &Path) -> Result<()> {
                     sessions.spawn(async move {
                         let _slot=slot;
                         match timeout(Duration::from_secs(120),identity::accept_with_hub(&mut w,&c,&attempts,policy,Some(&hub))).await??{
-                            Access::Named(key)=>mux::serve(w,c,key).await,
-                            Access::Legacy(lr)=>legacy::serve(w,c,*lr).await,
-                            Access::Baseline=>{
+                            Access::Named(controller)=>mux::serve(w,c,controller,hub).await,
+                            Access::Legacy(lr,_lease)=>legacy::serve(w,c,*lr).await,
+                            Access::Baseline(_lease)=>{
                                 let (mut r,mut out)=tokio::io::split(mux::encrypted(w)?);
                                 tokio::io::copy(&mut r,&mut out).await?;
                                 Ok(())
@@ -240,7 +240,6 @@ async fn serve(path: &Path) -> Result<()> {
                 }
             }
         }
-        admin_task.abort();
         sessions.shutdown().await;
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -248,13 +247,34 @@ async fn serve(path: &Path) -> Result<()> {
 #[derive(Subcommand)]
 enum RequestAction {
     List,
-    Approve { id: u64 },
-    Deny { id: u64 },
+    Approve {
+        id: u64,
+    },
+    Deny {
+        id: u64,
+    },
+    /// Allow this online session to approve other devices within its access scope.
+    Delegate {
+        session: String,
+    },
+    /// End this online session without changing the device's permanent grants.
+    Disconnect {
+        session: String,
+    },
+    /// Immediately withdraw an online session’s delegation.
+    Revoke {
+        session: String,
+    },
 }
 #[derive(Subcommand)]
 enum AuthAction {
     Status,
     Refresh,
+    /// Persist the Host authentication policy. Changing it ends active sessions.
+    Mode {
+        #[arg(value_enum)]
+        mode: approval::AuthMode,
+    },
 }
 #[tokio::main(worker_threads = 4)]
 async fn main() -> Result<()> {
@@ -383,6 +403,15 @@ async fn main() -> Result<()> {
                 RequestAction::List => serde_json::json!({"cmd": "list"}),
                 RequestAction::Approve { id } => serde_json::json!({"cmd": "approve", "id": id}),
                 RequestAction::Deny { id } => serde_json::json!({"cmd": "deny", "id": id}),
+                RequestAction::Delegate { session } => {
+                    serde_json::json!({"cmd": "delegate", "session": session})
+                }
+                RequestAction::Disconnect { session } => {
+                    serde_json::json!({"cmd":"disconnect","session":session})
+                }
+                RequestAction::Revoke { session } => {
+                    serde_json::json!({"cmd": "revoke", "session": session})
+                }
             };
             println!("{}", approval::send_admin(&args.config, payload).await?);
             Ok(())
@@ -391,6 +420,14 @@ async fn main() -> Result<()> {
             let payload = match action {
                 AuthAction::Status => serde_json::json!({"cmd": "status"}),
                 AuthAction::Refresh => serde_json::json!({"cmd": "refresh_password"}),
+                AuthAction::Mode { mode } => {
+                    let mut c = Config::load(&args.config)?;
+                    ensure!(c.can_serve(), "expected a host config");
+                    c.auth_mode = mode;
+                    c.store(&args.config)?;
+                    println!("{}", serde_json::json!({"ok":true,"auth_mode":mode}));
+                    return Ok(());
+                }
             };
             println!("{}", approval::send_admin(&args.config, payload).await?);
             Ok(())
@@ -403,7 +440,22 @@ async fn main() -> Result<()> {
             ref peer, route, ..
         } => {
             let c = Config::load(&args.config)?;
-            let password = identity::password()?;
+            let manual = matches!(
+                args.command,
+                Command::Connect {
+                    request_approval: true,
+                    ..
+                }
+            );
+            let password = if manual {
+                String::new()
+            } else {
+                identity::password()?
+            };
+            ensure!(
+                manual || !password.is_empty(),
+                "use connect --request-approval to request admission"
+            );
             let (mut w, cert, path) = network::dial(&c, peer, route).await.context("rendezvous")?;
             let baseline = matches!(
                 args.command,
@@ -413,7 +465,7 @@ async fn main() -> Result<()> {
                 }
             );
             timeout(
-                Duration::from_secs(15),
+                approval::login_timeout(manual),
                 identity::dial(
                     &mut w,
                     &c,

@@ -177,7 +177,10 @@ impl Config {
             );
         }
         for (name, path) in &self.services {
-            ensure!(valid_service(name), "invalid service name");
+            ensure!(
+                valid_service(name) && name != crate::approval::ADMIN_SERVICE,
+                "invalid or reserved service name"
+            );
             if path == "builtin:echo" {
                 continue;
             }
@@ -501,9 +504,12 @@ impl Attempts {
     }
 }
 pub enum Access {
-    Named(String),
-    Baseline,
-    Legacy(Box<rd::LoginRequest>),
+    Named(crate::approval::Controller),
+    Baseline(Option<crate::approval::TemporaryLease>),
+    Legacy(
+        Box<rd::LoginRequest>,
+        Option<crate::approval::TemporaryLease>,
+    ),
 }
 
 pub async fn accept(w: &mut Wire, c: &Config, limits: &Attempts, policy: u64) -> Result<Access> {
@@ -515,7 +521,7 @@ pub async fn accept_with_hub(
     c: &Config,
     limits: &Attempts,
     policy: u64,
-    hub: Option<&crate::approval::ApprovalHub>,
+    hub: Option<&Arc<crate::approval::ApprovalHub>>,
 ) -> Result<Access> {
     w.0.codec_mut().set_max_packet_length(65536);
     let (a, b) = box_::gen_keypair();
@@ -581,11 +587,18 @@ pub async fn accept_with_hub(
     } else {
         Some(proof(&B64.decode(&c.verifier)?, &challenge))
     };
-    let temp_expected = hub.map(|h| proof(&h1(&h.temp_password(), &c.salt), &challenge));
-    let matches_pw = |cand: &[u8]| -> bool {
-        c.auth_mode != crate::approval::AuthMode::Approve
-            && (expected.as_ref().is_some_and(|e| memcmp(cand, e))
-                || temp_expected.as_ref().is_some_and(|e| memcmp(cand, e)))
+    let password_match = |cand: &[u8]| -> (bool, Option<u64>) {
+        if c.auth_mode == crate::approval::AuthMode::Approve || cand.is_empty() {
+            return (false, None);
+        }
+        let generation = hub.and_then(|h| {
+            let (password, generation) = h.temporary();
+            memcmp(cand, &proof(&h1(&password, &c.salt), &challenge)).then_some(generation)
+        });
+        (
+            expected.as_ref().is_some_and(|e| memcmp(cand, e)) || generation.is_some(),
+            generation,
+        )
     };
     if !named {
         let mut msg = rd::Message::parse_from_bytes(&login)?;
@@ -618,9 +631,11 @@ pub async fn accept_with_hub(
                 || (lr.has_port_forward() && port_forward);
             if enabled && !lr.password.is_empty() {
                 limits.check()?;
-                if matches_pw(&lr.password) && c.allowlist.permits(&lr.my_id, None) {
+                let (valid, generation) = password_match(&lr.password);
+                if valid && c.allowlist.permits(&lr.my_id, None) {
+                    let lease = generation.zip(hub).map(|(g, h)| h.lease(g)).transpose()?;
                     limits.success();
-                    return Ok(Access::Legacy(Box::new(lr)));
+                    return Ok(Access::Legacy(Box::new(lr), lease));
                 }
             }
             let mut error = rd::LoginResponse::new();
@@ -644,25 +659,33 @@ pub async fn accept_with_hub(
     limits.check()?;
     let auth: Auth = serde_json::from_slice(&login)?;
     let key_granted = !c.granted(&auth.key).is_empty();
-    let pw_ok = !auth.response.is_empty()
-        && B64
-            .decode(&auth.response)
-            .ok()
-            .is_some_and(|raw| matches_pw(&raw));
+    let response = B64.decode(&auth.response).unwrap_or_default();
+    let (pw_ok, generation) = password_match(&response);
     let signing = sign::PublicKey::from_slice(&B64.decode(&auth.key)?).context("bad client key")?;
     let sig = sign::Signature::from_bytes(&B64.decode(&auth.signature)?)
         .map_err(|_| anyhow::anyhow!("bad signature"))?;
     let transcript = binding(&a.0, &pk.asymmetric_value, &challenge);
     let valid = sign::verify_detached(&sig, &transcript, &signing);
-    let admitted = !c.allowlist.enabled
-        || (c.allowlist.permits(&auth.id, Some(&auth.key))
-            && B64
-                .decode(&auth.id_signature)
-                .ok()
-                .and_then(|bytes| sign::Signature::from_bytes(&bytes).ok())
-                .is_some_and(|sig| {
-                    sign::verify_detached(&sig, &id_binding(&transcript, &auth.id), &signing)
-                }));
+    let signed_id = (6..=64).contains(&auth.id.len())
+        && auth
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        && B64
+            .decode(&auth.id_signature)
+            .ok()
+            .and_then(|bytes| sign::Signature::from_bytes(&bytes).ok())
+            .is_some_and(|sig| {
+                sign::verify_detached(&sig, &id_binding(&transcript, &auth.id), &signing)
+            });
+    let admitted =
+        !c.allowlist.enabled || (signed_id && c.allowlist.permits(&auth.id, Some(&auth.key)));
+    let controller = crate::approval::Controller {
+        client_id: if signed_id { auth.id } else { String::new() },
+        services: c.granted(&auth.key).to_vec(),
+        key: auth.key,
+        temporary: generation,
+    };
     let otp = match &c.totp {
         None => true,
         Some(secret) => {
@@ -680,6 +703,8 @@ pub async fn accept_with_hub(
     let approved = if pw_ok {
         true
     } else if auth.manual_approve
+        && auth.response.is_empty()
+        && !auth.baseline
         && c.auth_mode != crate::approval::AuthMode::Password
         && key_granted
         && valid
@@ -687,7 +712,23 @@ pub async fn accept_with_hub(
         && admitted
     {
         match hub {
-            Some(h) => h.request(auth.key.clone()).await,
+            Some(h) => {
+                // hbbr expires an idle pair after 30s. Preserve the single
+                // approval deadline and request ID while waiting up to 60s.
+                // Existing v1 clients already skip encrypted empty frames.
+                let decision = h.request(controller.clone());
+                tokio::pin!(decision);
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = packet(w) => bail!("approval cancelled"),
+                        allowed = &mut decision => break allowed,
+                        _ = tokio::time::sleep(Duration::from_secs(10)) => {
+                            tokio::time::timeout(Duration::from_secs(4), w.send_raw(Vec::new())).await??;
+                        }
+                    }
+                }
+            }
             None => false,
         }
     } else {
@@ -700,12 +741,13 @@ pub async fn accept_with_hub(
     limits.success();
     if auth.baseline {
         ensure!(
-            c.allowed(&auth.key, "echo") && c.services["echo"] == "builtin:echo",
+            c.allowed(&controller.key, "echo") && c.services["echo"] == "builtin:echo",
             "baseline disabled"
         );
+        let lease = generation.zip(hub).map(|(g, h)| h.lease(g)).transpose()?;
         w.send_raw(V1.to_vec()).await?;
-        return Ok(Access::Baseline);
+        return Ok(Access::Baseline(lease));
     }
     w.send_raw(V1.to_vec()).await?;
-    Ok(Access::Named(auth.key))
+    Ok(Access::Named(controller))
 }
