@@ -2,11 +2,20 @@
 
 **2026-12-28**　已整理三处配套源码和本地试用构建。先查[计划与验收条件](PLAN.md)，首次安装见[试用指南](QUICKSTART.md)，早期网络基准和旧版本实验保存在[历史记录](HISTORY.md)。
 
-## 取回匹配的源码
+## 12281541 候选包与后续源码
+
+**本批覆盖 Windows SDK、Debian Host 和两个 Android ABI。** 原组合包保留。按 [fbce6bf](https://github.com/AoiNyanko/NekoTunnel/tree/fbce6bf76bb4dab34fa928b0631c1bf0ad2ca0c7) 可取回本批运行时代码和 Android 构建脚本，搭配下表中的 dsh-Go 及 Harness。后续主分支合入了插件打包工作流及 `0.1.0` 的包元数据。此处验收只覆盖 preview.3。核对[四份交付文件的摘要](preview.3-12281541.sha256)。
+
+- Android 两个 ABI 均使用原模拟器匹配的调试签名，统一为 `12281541`。每包验证 20 个 ELF、ZIP 对齐、7 个导出、JNI 关键节、运行时和 APK v2 签名。Android 15 x86_64 从 `12280201` 保留数据升级，设备回读摘要和新包一致，正式版摘要不变。ARM64 仅做离线验证。
+- x64 从本机切换到隔离的 Debian Desktop。取消和拒绝均保留原主机，审批队列清空。批准后验证了一条在线连接、既有会话、远端草稿和终端计算结果。切回本机时本机草稿恢复，远端会话归零。另一次自动化审批等待超时后重新发起请求，未复用已过期的批准。远端四套旧测试实例和本轮回显服务均已停止。
+- 该批 APK 内的网页版入口可能把「不支持网页版」误报成「尚未连接」。后续 [dsh-Go 4914c7345](https://github.com/AoiNyanko/dsh-Go/commit/4914c7345402db8e0590f429f885365596acd684) 修正提示，未添加浏览器登录功能。定向 Flutter 测试 62 项通过，静态分析通过。扩大到网页测试后，英文面板截图差异和宠物截图导入两项失败，在原始 `e43e02bb3` 上同样复现。外部引擎检测另有一次连接重置。
+- Windows、Debian 分别通过 Rust 单测 24、26 项，Node 各 27 项。两端均通过 TCP 反向与主动拨号回环、完整签名登录和审批期限测试。真实两机的显式直连仍失败，自动回落和中继通过，见[网络记录](NETWORK.md)。
+
+## 取回原组合包匹配的源码
 
 | 仓库 | 分支 | 本轮构建依据 |
 | --- | --- | --- |
-| NekoTunnel | `main` | [109b8d6](https://github.com/AoiNyanko/NekoTunnel/tree/109b8d6138b59fdb98664cbd531a205d707972a2)，后续仅更新文档 |
+| NekoTunnel | `main` | [109b8d6](https://github.com/AoiNyanko/NekoTunnel/tree/109b8d6138b59fdb98664cbd531a205d707972a2)，适用于以下较早两批组合包 |
 | dsh-Go | `neko-tunnel` | [e43e02bb3](https://github.com/AoiNyanko/dsh-Go/tree/e43e02bb3de50cf5d79f2ffe796bc21a14a7e9d7) |
 | deepseek-harness | `neko-tunnel` | [e7889743e9](https://github.com/AoiNyanko/deepseek-harness/tree/e7889743e928320a40df7020761313fa12a55f7e)，最新批次从此提交构建两端 Desktop |
 
@@ -30,7 +39,7 @@ git clone --branch neko-tunnel https://github.com/AoiNyanko/deepseek-harness.git
 ```powershell
 cargo build --locked --release
 cargo test --locked --lib
-cargo test --locked --test loopback -- --ignored
+cargo test --locked --test loopback -- --include-ignored --test-threads=1
 $env:NEKO_RUNTIME = (Resolve-Path .\target\release\nekotunnel.exe).Path
 node --test tests/*.test.mjs
 Remove-Item Env:\NEKO_RUNTIME
@@ -42,7 +51,7 @@ Linux 下沿用相同的 Cargo 命令。Node 测试命令为 `NEKO_RUNTIME="$PWD
 - [Android 构建](../deploy/ANDROID.md)覆盖运行时、JNI 与 APK。测试包和正式包使用不同的应用 ID。升级前检查目标设备、架构、包名和签名。
 - [认证与权限](ACCESS.md)说明白名单、口令、两步验证和代批。用机主提供的服务器配置分别初始化两端。每台设备创建自己的身份，严禁复制私钥或将服务器配置加入仓库。
 
-## 最新交接 · 2026-12-28
+## 组合包交接 · Android 12280740
 
 **已用解压后的 Windows 和 Debian 组合包完成双向 Desktop 回归。** 接手先看 [Android 验收顺序](PLAN.md) 和 [网络问题](NETWORK.md)。本次没有更换 hbbs、hbbr 或使用个人账号调用模型。
 
