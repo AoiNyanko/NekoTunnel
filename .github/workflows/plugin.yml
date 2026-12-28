@@ -34,7 +34,9 @@ jobs:
         with:
           repository: AoiNyanko/rustdesk-neko
           ref: f247dfabe1e7ed7e74d7a7ebb0a19ae51ba1c790
-          sparse-checkout: libs/base
+          sparse-checkout: |
+            libs/base
+            src
           path: rustdesk
           persist-credentials: false
       - uses: actions/checkout@v4
