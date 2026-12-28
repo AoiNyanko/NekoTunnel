@@ -44,6 +44,7 @@ pwsh -File deploy/build-android.ps1 -Ndk "$env:ANDROID_HOME\ndk\28.2.13676358"
 `libsodium-sys` 0.2.7 在 Windows MSVC 主机上选择的库名是 `libsodium`，Android 链接器还会再加 `lib` 前缀。
 
 - 指定 `-LibrariesOnly` 只更新 `app/android/app/src/main/jniLibs` 下的两个 `libnekotunnel.so`。
+- 打包阶段使用 PATH 中的 Python 3.10+ 运行 dsh-Go 的 `tooling/build_number.py`。每轮只读取一次 UTC+8 构建分钟，两个架构共用该版本号。构建完成后用 Android Build Tools 的 `aapt dump badging` 核对两包的 `versionCode` 和 ABI。
 - 默认输出 `app/build/app/outputs/flutter-apk/app-arm64-release.apk` 和 `app-x64-release.apk`，均不自动安装。
 - 设置 `$env:DSH_SIDE_BUILD='1'` 可生成使用独立包名的测试版。未配置发布证书时 dsh-Go 使用本机调试签名。
 - 升级独立测试包时选用相同签名的同架构 APK，通过 `adb -s 设备序列号 install -r 文件路径` 覆盖。若传输层没有序列号，可用 `adb devices -l` 先核对目标，再用 `adb -t 传输编号 install -r 文件路径`。遇到签名不一致时先保留已有应用与数据。

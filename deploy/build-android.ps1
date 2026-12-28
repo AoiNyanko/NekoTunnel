@@ -62,9 +62,13 @@ try {
 if (!$LibrariesOnly) {
   Push-Location "$DshGo/app"
   try {
+    # Use one UTC+8 build minute even when the two Gradle tasks span minutes.
+    $buildNumber = python -I "$DshGo/tooling/build_number.py"
+    if ($LASTEXITCODE -or $buildNumber -notmatch '^[1-9][0-9]+$') { throw 'Invalid Android build number' }
+    Write-Host "Android versionCode: $buildNumber"
     # dsh-Go defines its own ABI flavors and assets, not Gradle ABI splits.
     foreach ($flavor in 'arm64','x64') {
-      flutter build apk --release --no-pub --flavor $flavor --target-platform "android-$flavor"
+      flutter build apk --release --no-pub --flavor $flavor --target-platform "android-$flavor" --build-number $buildNumber
       if ($LASTEXITCODE) { throw "$flavor APK build failed" }
     }
   } finally {
