@@ -1,8 +1,8 @@
 # NekoTunnel
 
-**[0.1.0 · First Release](https://github.com/AoiNyanko/NekoTunnel/releases/tag/v0.1.0)**　Windows 和 Linux 的 x64、ARM64 包包含 Cordis Host 插件、独立 CLI、Node SDK 和动态库。参阅[插件安装与管理](docs/PLUGIN.md)。下方预览套件中的 Desktop 和 Android 客户端单独交付。
+**[0.1.1 · Embedded Host](https://github.com/AoiNyanko/NekoTunnel/releases/tag/v0.1.1)**　Windows 和 Linux 的 x64、ARM64 包包含 Cordis Host 插件、独立 CLI、Node SDK 和动态库。参阅[插件安装与管理](docs/PLUGIN.md)。下方预览套件中的 Desktop 和 Android 客户端单独交付。
 
-把 RustDesk 的设备连接能力交给应用使用。一个独立的无头进程负责注册 ID、验证签名、打洞、中继和端到端加密。应用按名字打开双工字节流，使用本地 Unix Socket 或 Windows 命名管道接入。无需启动远程桌面，无需配置子网路由。
+把 RustDesk 的设备连接能力交给应用使用。内嵌运行时或独立的无头进程负责注册 ID、验证签名、打洞、中继和端到端加密。应用按名字打开双工字节流，使用本地 Unix Socket 或 Windows 命名管道接入。无需启动远程桌面，无需配置子网路由。
 
 **本地测试版 0.1.0-preview.3**　支持 Windows 和 Debian 的独立通道、Harness Desktop 与无头 Web 互连，以及 Windows 和 Android 的 dsh-Go 主机快切。先读[试用指南](docs/QUICKSTART.md)、[主机权限](docs/ACCESS.md)和[构建与接入](docs/INTEGRATIONS.md)。[当前计划](docs/PLAN.md)列出剩余验收项，[交接说明](docs/HANDOFF.md)给出配套提交、复测命令和停用方法。请用独立账号和工作区试用。
 

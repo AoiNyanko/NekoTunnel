@@ -54,7 +54,8 @@ console.log('Checked',platform,'plugin entry and native binaries')
 const pkg=resolve('dist','bundle-'+platform)
 await mkdir(pkg)
 for(const dir of ['bridge','bin'])await mkdir(join(pkg,dir))
-for(const resource of ['LICENSE','sdk.mjs','bin/nekotunnel.node',...resources.filter(p=>p.startsWith('bridge/'))]){
+for(const resource of ['LICENSE','sdk.mjs','bin/nekotunnel.node','bridge/cordis.patch.yml',
+    ...['embedded','harness','managed','desktop','plugin'].map(n=>'bridge/'+n+'.mjs')]){
   await copyFile(join(out,resource),join(pkg,resource))
 }
 await copyFile('docs/PLUGIN.md',join(pkg,'README.md'))

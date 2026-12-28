@@ -1,5 +1,22 @@
 # DeepSeek Harness host plugin
 
+## Install into the Web profile
+
+```sh
+dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.1.1/dsh-nekotunnel.tgz
+```
+
+Alternatively, pass a local .tgz path. No npm account or install script is needed. The plugin loads a native module inside the Host and stays idle without configuration.
+
+1. Use a private profile. Put a trusted RustDesk server configuration export in `$DSH_HOME/nekotunnel/server.txt` (default `~/.dsh/nekotunnel/server.txt`).
+2. Restart `dsh web`. First launch creates `nekotunnel/host.json` within that profile. Subsequent launches reuse the existing configuration. To select another scoped Host, set `NEKO_CONFIG` to its absolute configuration path.
+3. For local administration use the CLI from the full archive. Run `nekotunnel -c /absolute/path/to/host.json auth status` and `nekotunnel -c /absolute/path/to/host.json requests list`. Keep temporary passwords private. A fresh profile allows manual approval or temporary password access to Harness. **Owner access includes command execution.**
+4. Quit Harness to stop its embedded Host. Remove the plugin from the Web profile to prevent restart. An independently managed CLI remains running.
+
+The companion Desktop fork exposes sharing, connections and approval in Settings → Remote Connection when the Neko bridge is enabled. Sharing on startup is opt-in. Outbound connections and some management actions still use the CLI. Installing the Web bundle alone leaves Desktop's UI unchanged.
+
+## Full SDK and CLI archive
+
 Unpack the complete directory into its final location. Use the build for the Host operating system and CPU. The Windows ARM64 binary is cross-compiled. Linux uses glibc and OpenSSL 3. Install Node.js 22 or newer and a compatible DeepSeek Harness build separately. The standalone CLI in `bin` does not require Node.js.
 
 ## Start a dedicated Web Host

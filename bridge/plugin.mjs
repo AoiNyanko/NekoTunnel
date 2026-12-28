@@ -1,5 +1,6 @@
 // Cordis Host plugin for both dsh web and the already running Desktop Host.
 import {readFile} from 'node:fs/promises'
+import {existsSync} from 'node:fs'
 import {registerHarness,peerProvider} from './harness.mjs'
 import {embeddedHost,configuredHost,attachedHost,hasEmbedded} from './embedded.mjs'
 import {serve} from '../sdk.mjs'
@@ -13,6 +14,8 @@ export async function apply(ctx){
   const config=await configuredHost()
   const service=process.env.NEKO_SERVICE??'harness'
   if(!config)return // A newly installed, unconfigured bundle remains dormant.
+  if(!hasEmbedded() && !process.env.NEKO_RUNTIME && !process.env.NEKO_EXTERNAL_RUNTIME &&
+     !process.env.NEKO_DESKTOP_BRIDGE && existsSync(new URL('../bin/linux-x64.node',import.meta.url)))throw Error('Unsupported platform')
   const ipc=JSON.parse(await readFile(config,'utf8')).services[service]
   if(!ipc?.startsWith('scoped:'))throw Error('Expected a scoped Harness IPC service')
   const provider=peerProvider(ctx,{webRoot:process.env.NEKO_WEB_ROOT})

@@ -3,7 +3,7 @@
 import {execFile} from 'node:child_process'
 import {randomBytes,randomUUID} from 'node:crypto'
 import {existsSync,realpathSync} from 'node:fs'
-import {mkdir,readFile} from 'node:fs/promises'
+import {mkdir,readFile,writeFile,rm} from 'node:fs/promises'
 import {createConnection} from 'node:net'
 import {dirname,join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -164,7 +164,25 @@ async function commandForOwner(host,cmd,id){
 
 let desktopOwner
 export async function localAdmin(cmd,id){
-  desktopOwner??=owner(paths().host,checkPlugin)
+  const {host}=paths()
+  desktopOwner??=owner(host,checkPlugin)
+  const preference=host+'.autoshare'
+  if(cmd==='forget'){
+    await rm(preference,{force:true})
+    return {ok:true}
+  }
+  if(cmd==='remember'||cmd==='resume'||cmd==='status'){
+    const profile=JSON.parse(await readFile(host,'utf8'))
+    // Changing the Host identity, trust root or service cancels prior consent.
+    const binding=JSON.stringify([profile.uuid,profile.id,profile.key,profile.server,profile.services])
+    const enabled=(await readFile(preference,'utf8').catch(()=>''))===binding
+    if(cmd==='remember'){
+      await writeFile(preference,binding,{mode:0o600})
+      return {ok:true}
+    }
+    if(cmd==='resume')return enabled?desktopOwner('start'):{ok:true}
+    return {...await desktopOwner('status'),autoShare:enabled}
+  }
   return desktopOwner(cmd,id)
 }
 localAdmin.shutdown=()=>desktopOwner?.shutdown()

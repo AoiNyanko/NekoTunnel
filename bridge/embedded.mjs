@@ -8,7 +8,9 @@ import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
-const nativePath = fileURLToPath(new URL('../bin/nekotunnel.node', import.meta.url))
+const single = fileURLToPath(new URL('../bin/nekotunnel.node', import.meta.url))
+const nativePath = existsSync(single) ? single :
+  fileURLToPath(new URL('../bin/'+process.platform+'-'+process.arch+'.node', import.meta.url))
 const require = createRequire(import.meta.url)
 export const hasEmbedded = () => existsSync(nativePath)
 function command(params) {

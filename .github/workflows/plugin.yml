@@ -129,6 +129,9 @@ jobs:
             tar -tzf "NekoTunnel-0.1.1-linux-$arch.tar.gz" >/dev/null
           done
           for os in windows linux; do for arch in x64 arm64; do tar -tzf "dsh-nekotunnel-0.1.1-$os-$arch.tgz" >/dev/null; done; done
+          node ../deploy/universal.mjs
+          npm pack ./universal --ignore-scripts
+          mv aoinyanko-dsh-nekotunnel-0.1.1.tgz dsh-nekotunnel.tgz
           sha256sum *.zip *.tar.gz *.tgz > SHA256SUMS
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           gh release create v0.1.1 --target "$GITHUB_SHA" --title "NekoTunnel 0.1.1 — Embedded Host" --notes-file ../docs/RELEASE-0.1.1.md *.zip *.tar.gz *.tgz SHA256SUMS
