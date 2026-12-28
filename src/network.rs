@@ -14,7 +14,7 @@ use hbb_common::{
 };
 use std::{net::SocketAddr, sync::Arc};
 use tokio::{
-    net::{lookup_host, UdpSocket},
+    net::{lookup_host, TcpListener, UdpSocket},
     sync::Semaphore,
     time::{interval, timeout, Duration},
 };
@@ -246,7 +246,10 @@ async fn direct(
             break;
         }
         match Wire::new(addr, bind, left.min(1200)).await {
-            Ok(w) => return Ok((w, if lan { "lan" } else { "tcp-punch" })),
+            Ok(w) => {
+                route_trace!("tcp: selected=outbound");
+                return Ok((w, if lan { "lan" } else { "tcp-punch" }));
+            }
             Err(e) => {
                 last_err = Some(e);
                 let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -257,8 +260,25 @@ async fn direct(
             }
         }
     }
-    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("tcp direct timeout")))
-        .with_context(|| format!("tcp direct {local} -> {addr} (lan={lan})"))
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("tcp direct timeout"))).with_context(|| {
+        format!(
+            "tcp direct {} -> {} (lan={lan})",
+            family(local),
+            family(addr)
+        )
+    })
+}
+
+async fn accept_reverse(listener: TcpListener, peer: SocketAddr) -> Result<Wire> {
+    loop {
+        let (stream, from) = listener.accept().await?;
+        if from == peer {
+            stream.set_nodelay(true)?;
+            let local = stream.local_addr()?;
+            route_trace!("tcp: selected=inbound");
+            return Ok(Wire::from(stream, local));
+        }
+    }
 }
 pub async fn dial(c: &Config, id: &str, route: Route) -> Result<(Wire, Vec<u8>, &'static str)> {
     ensure!(id.len() <= 64 && !id.is_empty(), "bad ID");
@@ -292,6 +312,15 @@ pub async fn dial(c: &Config, id: &str, route: Route) -> Result<(Wire, Vec<u8>, 
         socket_addr_v6: v6.as_ref().map(|v| v.encoded.clone()).unwrap_or_default(),
         force_relay: force,
         ..Default::default()
+    };
+    // The host may complete TCP preflight before hbbs sends its reply.
+    // Reserve only the signalling endpoint, and never require port reuse.
+    let reverse = if route == Route::Tcp && !local.ip().is_unspecified() {
+        let listener = new_listener(local, true).await.ok();
+        route_trace!("tcp: reverse-listening={}", listener.is_some());
+        listener
+    } else {
+        None
     };
     s.send(&message(R::PunchHoleRequest(ph))).await?;
     let reply = signal(&mut s).await?;
@@ -333,6 +362,17 @@ pub async fn dial(c: &Config, id: &str, route: Route) -> Result<(Wire, Vec<u8>, 
                     } else {
                         None
                     };
+                    if let Some(listener) = reverse
+                        .filter(|_| !p.is_udp && !p.is_local() && a.is_ipv4() == local.is_ipv4())
+                    {
+                        // Prefer a queued preflight from the exact reported peer.
+                        // An accept error leaves the original dial and deadline intact.
+                        return tokio::select! {
+                            biased;
+                            Ok(w) = accept_reverse(listener, a) => Ok((w, "tcp-punch")),
+                            result = direct(a, local, false, None) => result,
+                        };
+                    }
                     direct(a, local, p.is_local(), u).await
                 };
                 match attempt.await {

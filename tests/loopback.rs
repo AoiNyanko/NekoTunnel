@@ -9,9 +9,12 @@ use hbb_common::{
     tcp::FramedStream,
     AddrMangle,
 };
-use nekotunnel::identity::packet;
+use nekotunnel::{
+    identity::packet,
+    network::{dial, Route},
+};
 use tokio::{
-    net::{TcpListener, UdpSocket},
+    net::{TcpListener, TcpStream, UdpSocket},
     time::{timeout, Duration},
 };
 
@@ -90,6 +93,70 @@ async fn broker(tcp: TcpListener, udp: UdpSocket, issuer: sign::SecretKey) -> Re
         }
         client.send(&msg(R::PunchHoleResponse(response))).await?;
     }
+}
+
+#[tokio::test]
+async fn tcp_dial_uses_only_the_announced_reverse_connection() -> Result<()> {
+    check_tcp_dial(true).await
+}
+
+#[tokio::test]
+async fn tcp_dial_still_connects_to_a_listening_host() -> Result<()> {
+    check_tcp_dial(false).await
+}
+
+async fn check_tcp_dial(reverse: bool) -> Result<()> {
+    let broker = TcpListener::bind("127.0.0.1:0").await?;
+    let server = broker.local_addr()?;
+    let config = serde_json::from_value(serde_json::json!({
+        "id": "client", "server": server.to_string(), "relay": "", "key": "",
+        "uuid": "", "secret": "", "salt": "", "verifier": "", "services": {}, "grants": {}
+    }))?;
+    let host = async {
+        let (stream, controller) = broker.accept().await?;
+        let mut signal = FramedStream::from(stream, server);
+        let req = RendezvousMessage::parse_from_bytes(&packet(&mut signal).await?)?;
+        ensure!(req.punch_hole_request().id == "host");
+        // The broker reports an endpoint only after preflight. The unrelated
+        // socket uses the same IP but must never receive application data.
+        let _unrelated = TcpStream::connect(controller).await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let preflight = if reverse {
+            Some(TcpStream::connect(controller).await?)
+        } else {
+            None
+        };
+        let addr = match &preflight {
+            Some(peer) => peer.local_addr()?,
+            None => listener.local_addr()?,
+        };
+        let mut reply = rv::PunchHoleResponse {
+            socket_addr: AddrMangle::encode(addr).into(),
+            pk: vec![1].into(),
+            ..Default::default()
+        };
+        reply.set_nat_type(rv::NatType::ASYMMETRIC);
+        signal.send(&msg(R::PunchHoleResponse(reply))).await?;
+        let peer = match preflight {
+            Some(peer) => peer,
+            None => listener.accept().await?.0,
+        };
+        let mut wire = FramedStream::from(peer, addr);
+        let data = packet(&mut wire).await?;
+        wire.send_raw(data).await
+    };
+    let client = async {
+        let (mut wire, _, path) = dial(&config, "host", Route::Tcp).await?;
+        ensure!(path == "tcp-punch");
+        wire.send_raw(b"echo".to_vec()).await?;
+        ensure!(packet(&mut wire).await? == b"echo");
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(5), async {
+        tokio::try_join!(host, client)
+    })
+    .await??;
+    Ok(())
 }
 
 #[tokio::test]

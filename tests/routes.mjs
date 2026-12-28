@@ -2,34 +2,36 @@
 // Only stage, timings and error classes are recorded, never addresses or IDs.
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
+import {createInterface} from 'node:readline'
 import {performance} from 'node:perf_hooks'
 import {randomUUID} from 'node:crypto'
 import {runtimePath,connect} from '../sdk.mjs'
 import {harnessClient} from '../bridge/harness.mjs'
+import {routeReport} from './route-report.mjs'
 
 const [config,peer,...routes]=process.argv.slice(2)
 const password=process.env.NEKO_PASSWORD
 if(!config||!peer||!password)throw Error('routes.mjs CONFIG PEER [tcp direct relay ...], requires NEKO_PASSWORD')
 delete process.env.NEKO_PASSWORD
+process.env.NEKO_TRACE_ROUTE='1'
 for(const route of routes.length?routes:['tcp','direct','relay']){
   const start=performance.now()
   const elapsed=()=>Math.round(performance.now()-start)
-  const row={route}
+  const report=routeReport(route)
+  const row=report.row
   let stage='connect',link,web
   try{
-    const status=line=>{
-      const path=/authenticated path=([\w-]+)/.exec(line)?.[1]
-      if(path){row.path=path;row.login_ms=elapsed()}
-    }
+    const status=line=>report.status(line,elapsed())
     if(route==='tcp'){
       const child=spawn(runtimePath(),['-c',config,'check',peer,'--route',route],{windowsHide:true,timeout:50000})
       child.stdin.end(password+'\n')
       child.stdout.resume()
-      let error=''
-      child.stderr.on('data',b=>error+=b)
-      const [code]=await once(child,'exit')
-      status(error)
-      if(code!==0)throw Error(error)
+      createInterface({input:child.stderr}).on('line',line=>{
+        status(line)
+        if(row.path)stage='check'
+      })
+      const [code,signal]=await once(child,'close')
+      if(code!==0)throw Error(signal?'check terminated':'check failed')
     }else{
       link=await connect({config,peer,password,route,onStatus:status})
       stage='echo'
@@ -60,10 +62,7 @@ for(const route of routes.length?routes:['tcp','direct','relay']){
     }
     row.ok=true
   }catch(e){
-    row.ok=false
-    row.stage=stage
-    row.error=/Failed to connect to .*deadline has elapsed/.test(e.message)?'tcp_connect_deadline':
-      /timeout|timed out|deadline/i.test(e.message)?'timeout':e.name
+    Object.assign(row,report.failure(stage,e))
   }finally{
     web?.close()
     await link?.close()
