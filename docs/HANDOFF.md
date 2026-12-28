@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | NekoTunnel | `main` | [109b8d6](https://github.com/AoiNyanko/NekoTunnel/tree/109b8d6138b59fdb98664cbd531a205d707972a2)，后续仅更新文档 |
 | dsh-Go | `neko-tunnel` | [e43e02bb3](https://github.com/AoiNyanko/dsh-Go/tree/e43e02bb3de50cf5d79f2ffe796bc21a14a7e9d7) |
-| deepseek-harness | `neko-tunnel` | [e7889743e9](https://github.com/AoiNyanko/deepseek-harness/tree/e7889743e928320a40df7020761313fa12a55f7e)，复用已打包的 Desktop 应用，核对相应启动脚本 |
+| deepseek-harness | `neko-tunnel` | [e7889743e9](https://github.com/AoiNyanko/deepseek-harness/tree/e7889743e928320a40df7020761313fa12a55f7e)，最新批次从此提交构建两端 Desktop |
 
 配套代码均在 Git 分支上。已有旧版 dsh-Go 时先查看工作区和远端，避免重复叠加同一变更。Harness Web 使用的 `bridge/cordis.patch.yml` 是运行时插件配置，启动和打包都要保留。除这三处源码外，构建还需要[固定版本的 RustDesk Neko 及子模块](../README.md#构建)。
 
@@ -42,9 +42,29 @@ Linux 下沿用相同的 Cargo 命令。Node 测试命令为 `NEKO_RUNTIME="$PWD
 - [Android 构建](../deploy/ANDROID.md)覆盖运行时、JNI 与 APK。测试包和正式包使用不同的应用 ID。升级前检查目标设备、架构、包名和签名。
 - [认证与权限](ACCESS.md)说明白名单、口令、两步验证和代批。用机主提供的服务器配置分别初始化两端。每台设备创建自己的身份，严禁复制私钥或将服务器配置加入仓库。
 
-## 本轮证据及局限
+## 最新交接 · 2026-12-28
 
-**本地试用包，2026-12-28。** 桌面程序未做发行签名。Android 使用独立调试签名，应用 ID 为 `io.github.ccch1mneyyy.dsh_app.test`。本轮没有使用个人账号提交模型任务。
+**已用解压后的 Windows 和 Debian 组合包完成双向 Desktop 回归。** 接手先看 [Android 验收顺序](PLAN.md) 和 [网络问题](NETWORK.md)。本次没有更换 hbbs、hbbr 或使用个人账号调用模型。
+
+| 场景 | 这次实际核对的结果 |
+| --- | --- |
+| 两端同时共享 | Windows 与 Debian 各用新配置启动，Debian 使用 Xvfb。通过原生 Desktop 的预加载接口互开隔离窗口，远程窗口没有本机原生接口，再次打开同一设备时聚焦已有窗口 |
+| 会话和终端 | 两个方向均在远端工作区创建会话、改名、并发读取 4 次，核对会话 ID 和标题。两端都创建、查询、关闭了 PTY。Windows 通过 dsh-Go 的 Dart 载体和组合包 DLL 续接 Debian 会话，核对工作目录、快照与终端 ID，向该 PTY 写入命令并读回预期输出 |
+| 权限和退出 | 双向授予代批、撤销、按连接断开。远程窗口关闭，本机窗口仍可用，申请和会话列表清空，观察 3 秒未重拨。首次自动化脚本在应用退出后等待调试回执，改为监听进程退出后复跑，两端停止共享并正常退出。保留此前已运行的实例 |
+| Web 和传输 | 两端分别用编译出的 CLI 加载插件，强制中继下创建和改名会话、各并发读回 4 次、创建并列出终端。SDK 双向 8 路回显，验证拒绝、取消、代批范围和撤权。双向下载 5 MiB + 527 字节样例，中断后各复用 3 MiB，再回传并核对 SHA-256 |
+| dsh-Go 和 Android | 更新到路径显示修复后，快切和网络详情测试 27/27。两个 ABI 同为 `12280740`，各检查 20 个 ELF、16 KiB 对齐、7 个接口、JNI 与 PRoot 资源。已有模拟器测试版 `12280201` 与新包签名不同，保留原安装和数据。两份新 APK 都未做设备验收 |
+
+**交付范围**　[本批 SHA-256 清单](preview.3-12280740.sha256) 对应 8 个归档和 2 个 APK，供接收本地试用包的协作者核对。GitHub 仅提供源码、文档和摘要，未发布二进制。桌面端未经发行签名，Android 为调试签名。构建副本中适配了 VS Insiders、同版本 Electron 缓存和编译产物复用。
+
+在收到的试用包根目录运行 `sha256sum --check --ignore-missing preview.3-12280740.sha256`，确认输出包含自己收到的每个文件。Windows 可用 `Get-FileHash` 逐包对照。重新签名或重建后需要另出摘要。
+
+**验收边界**　这次没有完整点选 dsh-Go Flutter 界面，也没有验证真实模型任务、工具审批、任务取消或长时恢复。接入审批和代批验证不能代替 Agent 工具审批。
+
+## 同日较早批次 · Android 12280201 / 12280202
+
+以下结果属于之前的构建，测试次数与最新批次分开记录。
+
+**较早批次的本地试用包。** 桌面程序未做发行签名。Android 使用独立调试签名，应用 ID 为 `io.github.ccch1mneyyy.dsh_app.test`。本轮没有使用个人账号提交模型任务。
 
 | 检查 | 证据 |
 | --- | --- |
@@ -55,7 +75,7 @@ Linux 下沿用相同的 Cargo 命令。Node 测试命令为 `NEKO_RUNTIME="$PWD
 | dsh-Go | 42 项定向 Flutter 测试通过，4 个 Dart 文件分析无问题。打包 Windows 应用连接 Harness，并通过配套 DLL 读取固定历史和终端。网络详情显示 NekoTunnel 和实际可确定的路径 |
 | Android | x64 构建号 `12280201`，ARM64 构建号 `12280202`。均核对 JNI 导出、16 KiB 对齐、运行时和签名。Android 15 x86_64 模拟器升级后验证本机启动、远程 Web 手动同意、历史、草稿、P2P 标签和终端。ARM64 未用真机验证 |
 
-**验收边界。** 前次开发构建做过 Windows 与 Debian 双向原生窗口联调，Debian 使用 Xvfb。新包的两端启动及双向 Web 已复验。中途运维连接中断，未完成新包的跨机 Desktop 双向复测和远端停机确认。最终 x64 的 Desktop 切换拒绝与批准也需补测。不能用同机或前一次构建的结果替代这些项目。
+该批次运维连接中断时未完成跨机 Desktop 复测。上方最新批次已经补验。Android 设备结果仍按构建号区分。
 
 前次阶段记录另包括 Debian Rust 单元 26/26、回环集成 2/2、Harness Desktop 相关 354 项、两端启动器各 3 项和 Windows 协议检查 1502 项。上述历史计数不计入本轮复跑。
 
