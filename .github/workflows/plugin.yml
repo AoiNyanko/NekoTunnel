@@ -1,0 +1,126 @@
+name: Harness plugin
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the first release from main after all four builds pass
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, platform: linux-x64, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64, target: aarch64-unknown-linux-gnu }
+          - { os: windows-2025, platform: windows-x64, target: x86_64-pc-windows-msvc }
+          - { os: windows-2025, platform: windows-arm64, target: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    env:
+      TARGET: ${{ matrix.target }}
+      PLATFORM: ${{ matrix.platform }}
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: nekotunnel
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: AoiNyanko/rustdesk-neko
+          ref: f247dfabe1e7ed7e74d7a7ebb0a19ae51ba1c790
+          sparse-checkout: |
+            libs/base
+            src
+          path: rustdesk
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: AoiNyanko/hbb_common-neko
+          ref: 954e0b5145049c9ce2fe87fa4941d3291b2f0888
+          path: rustdesk/libs/hbb_common
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Rust target
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          rustup default stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+      - name: Build native ARM64 sodium for the MSVC cross target
+        if: matrix.platform == 'windows-arm64'
+        shell: pwsh
+        run: |
+          vcpkg install libsodium:arm64-windows-static-md --classic
+          if ($LASTEXITCODE) { exit 1 }
+          $lib = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/arm64-windows-static-md/lib'
+          if (!(Test-Path "$lib/libsodium.lib")) { throw 'Missing ARM64 sodium' }
+          "SODIUM_LIB_DIR=$lib" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: nekotunnel
+          key: ${{ matrix.platform }}
+      - name: Build runtime, library and Cordis plugin
+        working-directory: nekotunnel
+        shell: bash
+        run: |
+          cargo build --release --locked --target "$TARGET"
+          node deploy/package-plugin.mjs "$PLATFORM" "target/$TARGET/release"
+      - name: Verify native CLI and standalone mode
+        if: matrix.platform != 'windows-arm64'
+        working-directory: nekotunnel
+        shell: bash
+        run: |
+          export NEKO_RUNTIME="$(pwd)/dist/NekoTunnel-0.1.0-$PLATFORM/bin/nekotunnel"
+          if [ "$RUNNER_OS" = Windows ]; then export NEKO_RUNTIME="$(cygpath -w "$NEKO_RUNTIME.exe")"; fi
+          "$NEKO_RUNTIME" --help
+          node --test tests/harness.test.mjs tests/managed.test.mjs tests/events.test.mjs
+      - name: Archive
+        working-directory: nekotunnel/dist
+        shell: bash
+        run: |
+          name="NekoTunnel-0.1.0-$PLATFORM"
+          if [ "$RUNNER_OS" = Windows ]; then 7z a -tzip "$name.zip" "$name"; else tar -czf "$name.tar.gz" "$name"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: |
+            nekotunnel/dist/*.tar.gz
+            nekotunnel/dist/*.zip
+          if-no-files-found: error
+  release:
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: release-0.1.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Publish verified set
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd assets
+          for arch in x64 arm64; do
+            unzip -t "NekoTunnel-0.1.0-windows-$arch.zip" >/dev/null
+            tar -tzf "NekoTunnel-0.1.0-linux-$arch.tar.gz" >/dev/null
+          done
+          sha256sum *.zip *.tar.gz > SHA256SUMS
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh release create v0.1.0 --target "$GITHUB_SHA" --title "NekoTunnel 0.1.0 — First Release" --notes-file ../docs/RELEASE-0.1.0.md *.zip *.tar.gz SHA256SUMS
