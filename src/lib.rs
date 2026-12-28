@@ -2,6 +2,7 @@ pub mod api;
 pub mod approval;
 mod common;
 pub mod ffi;
+pub mod host;
 pub mod identity;
 mod stream_transport {
     pub const MEDIA_DATAGRAM_MAX: usize = 1200;

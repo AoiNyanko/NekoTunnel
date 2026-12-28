@@ -333,3 +333,113 @@ pub unsafe extern "C" fn neko_string_free(ptr: *mut c_char) {
         drop(CString::from_raw(ptr));
     }
 }
+
+// One entry per private profile, shared across Dart isolates. A caller can only
+// stop the task it started, never another application's standalone daemon.
+struct HostEntry {
+    task: tokio::task::JoinHandle<Result<()>>,
+    ready: Arc<AtomicBool>,
+    path: std::path::PathBuf,
+}
+static HOSTS: OnceLock<Mutex<HashMap<u64, HostEntry>>> = OnceLock::new();
+
+fn host_command_inner(text: &str) -> Result<serde_json::Value> {
+    use anyhow::ensure;
+    let rt = runtime()?;
+    let p: serde_json::Value = serde_json::from_str(text)?;
+    let action = p["action"].as_str().context("missing host action")?;
+    if action == "attached" {
+        let file = Path::new(p["config"].as_str().context("missing profile")?);
+        let active = rt
+            .block_on(crate::approval::send_admin(file, json!({"cmd":"status"})))
+            .is_ok();
+        return Ok(json!({"ok":true,"attached":active}));
+    }
+    let mut hosts = HOSTS
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| anyhow!("host registry unavailable"))?;
+    if action == "prepare" || action == "start" {
+        let path = Path::new(p["config"].as_str().context("missing host profile")?);
+        ensure!(path.is_absolute(), "use a private absolute host path");
+        if action == "prepare" && !path.try_exists()? {
+            Config::prepare_harness(
+                path,
+                p["server_config"]
+                    .as_str()
+                    .context("missing server configuration")?,
+                p["endpoint"].as_str().context("missing IPC endpoint")?,
+            )?;
+        }
+        let config = Config::load(path)?;
+        ensure!(config.can_serve(), "expected host configuration");
+        let endpoint = config
+            .services
+            .get("harness")
+            .and_then(|s| s.strip_prefix("scoped:"))
+            .context("expected scoped harness service")?;
+        if let Some(expected) = p["endpoint"].as_str() {
+            ensure!(expected == endpoint, "different IPC endpoint");
+        }
+        if action == "prepare" {
+            return Ok(
+                json!({"ok":true,"id":config.id,"endpoint":endpoint,"server":config.server}),
+            );
+        }
+        let path = path.canonicalize()?;
+        ensure!(
+            !hosts
+                .values()
+                .any(|h| h.path == path && !h.task.is_finished()),
+            "host is already active"
+        );
+        let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+        let ready = Arc::new(AtomicBool::new(false));
+        let (file, flag) = (path.clone(), ready.clone());
+        let task = rt.spawn(async move { crate::host::serve(&file, Some(flag)).await });
+        hosts.insert(handle, HostEntry { task, ready, path });
+        return Ok(json!({"ok":true,"id":config.id,"handle":handle}));
+    }
+    let handle = p["handle"].as_u64().context("missing host handle")?;
+    if action == "stop" {
+        if let Some(entry) = hosts.remove(&handle) {
+            entry.task.abort();
+            let _ = rt.block_on(entry.task);
+        }
+        return Ok(json!({"ok":true}));
+    }
+    let entry = hosts.get(&handle).context("unknown host handle")?;
+    ensure!(
+        !entry.task.is_finished(),
+        "host stopped; check profile and admin socket"
+    );
+    let ready = entry.ready.load(Ordering::Acquire);
+    if action == "ready" {
+        return Ok(json!({"ok":true,"registered":ready}));
+    }
+    ensure!(action == "admin" && ready, "host not registered");
+    let path = entry.path.clone();
+    drop(hosts);
+    rt.block_on(crate::approval::send_admin(&path, p["request"].clone()))
+}
+
+fn host_response(text: &str) -> serde_json::Value {
+    host_command_inner(text).unwrap_or_else(|e| json!({"ok":false,"error":e.to_string()}))
+}
+
+/// Run a trusted local Host command. The result belongs to the caller.
+/// # Safety
+/// The request must point to a valid, NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn neko_host_command(request: *const c_char) -> *mut c_char {
+    match read_c_str(request) {
+        Ok(text) => to_c_json(host_response(&text)),
+        Err(_) => to_c_json(json!({"ok":false,"error":"invalid host request"})),
+    }
+}
+
+#[cfg(feature = "node")]
+#[napi_derive::napi]
+pub fn host_command(request: String) -> String {
+    host_response(&request).to_string()
+}

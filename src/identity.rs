@@ -240,6 +240,27 @@ impl Config {
         }
         Ok(())
     }
+    /// Only provision an application-owned identity. Preserve existing grants and policy.
+    pub fn prepare_harness(path: &Path, server: &str, endpoint: &str) -> Result<Self> {
+        ensure!(!path.exists(), "profile already exists");
+        let tmp = path.with_extension(format!("{}.init", uuid::Uuid::new_v4()));
+        let result = (|| {
+            Self::ensure_client_identity(&tmp)?;
+            let mut c = Self::load(&tmp)?;
+            c.import_server(server)?;
+            c.verifier = B64.encode(h1(&uuid::Uuid::new_v4().to_string(), &c.salt));
+            c.services
+                .insert("harness".into(), format!("scoped:{endpoint}"));
+            c.grants.insert("*".into(), vec!["harness".into()]);
+            c.validate()?;
+            c.store(&tmp)?;
+            fs::hard_link(&tmp, path)?;
+            Ok(c)
+        })();
+        let _ = fs::remove_file(tmp);
+        result
+    }
+
     pub fn set_password(&mut self, pass: &str) -> Result<()> {
         ensure!(self.can_serve(), "expected a host config");
         ensure!(pass.len() >= 12, "use at least 12 characters");

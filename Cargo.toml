@@ -1,6 +1,6 @@
 [package]
 name = "nekotunnel"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "AGPL-3.0-only"
 
@@ -8,7 +8,12 @@ license = "AGPL-3.0-only"
 name = "nekotunnel"
 crate-type = ["rlib", "cdylib"]
 
+[features]
+node = ["dep:napi", "dep:napi-derive"]
+
 [dependencies]
+napi = { version = "2.16", optional = true, default-features = false, features = ["napi6", "dyn-symbols"] }
+napi-derive = { version = "2.16", optional = true, default-features = false }
 clap = { version = "4", features = ["derive","env"] }
 hbb_common = { path = "../rustdesk/libs/hbb_common" }
 base = { path = "../rustdesk/libs/base" }

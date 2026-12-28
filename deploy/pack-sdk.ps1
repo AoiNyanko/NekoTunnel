@@ -8,7 +8,7 @@ $items = [ordered]@{
     bin = @('target/release/nekotunnel.exe','target/release/nekotunnel.dll','target/release/nekotunnel.dll.lib')
     include = @('include/nekotunnel.h')
     docs = @('docs/ACCESS.md','docs/INTEGRATIONS.md','docs/NETWORK.md','docs/QUICKSTART.md')
-    bridge = @('bridge/host.mjs','bridge/desktop.mjs','bridge/plugin.mjs','bridge/cordis.patch.yml',
+    bridge = @('bridge/host.mjs','bridge/embedded.mjs','bridge/desktop.mjs','bridge/plugin.mjs','bridge/cordis.patch.yml',
         'bridge/files-cli.mjs','bridge/managed.mjs','bridge/harness.mjs','bridge/stdio.mjs')
 }
 foreach ($group in $items.Values) {

@@ -1,0 +1,45 @@
+import {createRequire} from 'node:module'
+import {randomBytes} from 'node:crypto'
+import {mkdtemp,rm,readFile} from 'node:fs/promises'
+import {join,resolve} from 'node:path'
+import {tmpdir} from 'node:os'
+import {pathToFileURL} from 'node:url'
+import assert from 'node:assert/strict'
+
+const root=resolve(process.argv[2])
+const api=await import(pathToFileURL(join(root,'bridge/embedded.mjs')))
+const plugin=await import(pathToFileURL(join(root,'bridge/plugin.mjs')))
+const lib=createRequire(import.meta.url)(join(root,'bin/nekotunnel.node'))
+const dir=await mkdtemp(join(tmpdir(),'nt-'))
+const config=join(dir,'host.json')
+const run=p=>JSON.parse(lib.hostCommand(JSON.stringify(p)))
+const server=process.argv[3]?await readFile(process.argv[3],'utf8'):JSON.stringify({
+  host:'127.0.0.1:21116',relay:'127.0.0.1:21117',key:randomBytes(32).toString('base64')
+})
+try {
+  process.env.DSH_HOME=dir
+  delete process.env.NEKO_CONFIG
+  await plugin.apply({})
+  const first=await api.provisionHost(config,server)
+  assert.equal((await api.provisionHost(config,server)).id,first.id)
+  const start=run({action:'start',config})
+  assert.ok(start.ok)
+  assert.equal(run({action:'start',config}).ok,false)
+  assert.ok(run({action:'stop',handle:start.handle}).ok)
+  assert.equal(run({action:'ready',handle:start.handle}).ok,false)
+  if(process.argv[3]){
+    process.env.NEKO_CONFIG=config
+    let dispose
+    let count=0
+    const ctx={effect(fn){dispose=fn()},connection:{authentication:{register(){count++;return ()=>count--}}}}
+    for(let i=0;i<2;i++){
+      await plugin.apply(ctx)
+      assert.ok(api.attachedHost(config))
+      assert.equal(count,1)
+      await dispose()
+      assert.equal(count,0)
+      assert.equal(api.attachedHost(config),false)
+    }
+  }
+  console.log('Embedded Host lifecycle passed')
+}finally{await rm(dir,{recursive:true,force:true,maxRetries:4})}

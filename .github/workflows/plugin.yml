@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the first release from main after all four builds pass
+        description: Publish the plugin release from main after all four builds pass
         required: true
         type: boolean
         default: false
@@ -72,6 +72,9 @@ jobs:
         working-directory: nekotunnel
         shell: bash
         run: |
+          cargo build --release --lib --locked --features node --target "$TARGET"
+          dir="target/$TARGET/release"
+          if [ "$RUNNER_OS" = Windows ]; then cp "$dir/nekotunnel.dll" "$dir/nekotunnel.node"; else cp "$dir/libnekotunnel.so" "$dir/nekotunnel.node"; fi
           cargo build --release --locked --target "$TARGET"
           node deploy/package-plugin.mjs "$PLATFORM" "target/$TARGET/release"
       - name: Verify native CLI and standalone mode
@@ -79,15 +82,18 @@ jobs:
         working-directory: nekotunnel
         shell: bash
         run: |
-          export NEKO_RUNTIME="$(pwd)/dist/NekoTunnel-0.1.0-$PLATFORM/bin/nekotunnel"
+          export NEKO_RUNTIME="$(pwd)/dist/NekoTunnel-0.1.1-$PLATFORM/bin/nekotunnel"
           if [ "$RUNNER_OS" = Windows ]; then export NEKO_RUNTIME="$(cygpath -w "$NEKO_RUNTIME.exe")"; fi
           "$NEKO_RUNTIME" --help
+          node tests/embedded-smoke.mjs "dist/bundle-$PLATFORM"
           node --test tests/harness.test.mjs tests/managed.test.mjs tests/events.test.mjs
       - name: Archive
         working-directory: nekotunnel/dist
         shell: bash
         run: |
-          name="NekoTunnel-0.1.0-$PLATFORM"
+          name="NekoTunnel-0.1.1-$PLATFORM"
+          npm pack "./bundle-$PLATFORM" --ignore-scripts
+          mv aoinyanko-dsh-nekotunnel-0.1.1.tgz "dsh-nekotunnel-0.1.1-$PLATFORM.tgz"
           if [ "$RUNNER_OS" = Windows ]; then 7z a -tzip "$name.zip" "$name"; else tar -czf "$name.tar.gz" "$name"; fi
       - uses: actions/upload-artifact@v4
         with:
@@ -95,6 +101,7 @@ jobs:
           path: |
             nekotunnel/dist/*.tar.gz
             nekotunnel/dist/*.zip
+            nekotunnel/dist/*.tgz
           if-no-files-found: error
   release:
     if: inputs.publish && github.ref == 'refs/heads/main'
@@ -102,7 +109,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-    concurrency: release-0.1.0
+    concurrency: release-0.1.1
     steps:
       - uses: actions/checkout@v4
         with:
@@ -118,9 +125,10 @@ jobs:
           set -euo pipefail
           cd assets
           for arch in x64 arm64; do
-            unzip -t "NekoTunnel-0.1.0-windows-$arch.zip" >/dev/null
-            tar -tzf "NekoTunnel-0.1.0-linux-$arch.tar.gz" >/dev/null
+            unzip -t "NekoTunnel-0.1.1-windows-$arch.zip" >/dev/null
+            tar -tzf "NekoTunnel-0.1.1-linux-$arch.tar.gz" >/dev/null
           done
-          sha256sum *.zip *.tar.gz > SHA256SUMS
+          for os in windows linux; do for arch in x64 arm64; do tar -tzf "dsh-nekotunnel-0.1.1-$os-$arch.tgz" >/dev/null; done; done
+          sha256sum *.zip *.tar.gz *.tgz > SHA256SUMS
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          gh release create v0.1.0 --target "$GITHUB_SHA" --title "NekoTunnel 0.1.0 — First Release" --notes-file ../docs/RELEASE-0.1.0.md *.zip *.tar.gz SHA256SUMS
+          gh release create v0.1.1 --target "$GITHUB_SHA" --title "NekoTunnel 0.1.1 — Embedded Host" --notes-file ../docs/RELEASE-0.1.1.md *.zip *.tar.gz *.tgz SHA256SUMS

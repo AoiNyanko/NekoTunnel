@@ -8,6 +8,7 @@ import {createConnection} from 'node:net'
 import {dirname,join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {requests,runtimePath,serve} from '../sdk.mjs'
+import {embeddedHost,hasEmbedded} from './embedded.mjs'
 import {managed} from './managed.mjs'
 import {harnessClient} from './harness.mjs'
 
@@ -109,7 +110,7 @@ function owner(host,prepare){
     const endpoint=await prepare(host)
     let runtime
     try{
-      runtime=await serve({config:host,signal:lifetime.signal})
+      runtime=await (prepare===checkPlugin&&hasEmbedded()?embeddedHost:serve)({config:host,signal:lifetime.signal})
       const result=await status(host)
       if(!result.sharing)throw Error('Host admin not ready')
       const cleanup=runtime.done.then(async()=>{

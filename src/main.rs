@@ -1,15 +1,11 @@
-use nekotunnel::{approval, identity, ipc, legacy, mux, network};
+use nekotunnel::{approval, identity, ipc, mux, network};
 mod bench;
 use anyhow::{ensure, Context, Result};
 use clap::{Parser, Subcommand};
-use identity::{Access, Config};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use identity::Config;
+use std::path::{Path, PathBuf};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::{mpsc, Semaphore},
     time::{timeout, Duration},
 };
 
@@ -190,60 +186,6 @@ async fn check(tx: mux::Dialer) -> Result<()> {
     println!("PASS access denied, 8 full-duplex streams, 4 MiB exact, half-close");
     Ok(())
 }
-async fn serve(path: &Path) -> Result<()> {
-    let limits = identity::Attempts::default();
-    let slots = Arc::new(Semaphore::new(32));
-    loop {
-        let mut c = Arc::new(Config::load(path)?);
-        ensure!(c.can_serve(), "create a host config with init --host");
-        let (tx, mut rx) = mpsc::channel(16);
-        let hub = approval::ApprovalHub::with_mode(c.id.clone(), c.auth_mode);
-        let admin_ep = approval::admin_ipc_endpoint(path);
-        let admin = approval::admin_listener(admin_ep, hub.clone())?;
-        tokio::pin!(admin);
-        // Obtain the temporary password via the local owner-only IPC, never via logs.
-        let listener = network::listen(c.clone(), tx);
-        tokio::pin!(listener);
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        let mut sessions = tokio::task::JoinSet::new();
-        loop {
-            tokio::select! {
-                _=tokio::signal::ctrl_c()=>return Ok(()),
-                result=&mut admin=>return result.context("admin IPC"),
-                _=tick.tick()=>{
-                    let next=Config::load(path)?;
-                    if *c!=next{
-                        eprintln!("policy changed; closing sessions");
-                        sessions.shutdown().await;
-                        if !next.can_serve()||!c.same_registration(&next)||c.auth_mode!=next.auth_mode{break}
-                        // A service ACL change must not discard the registered UDP mapping.
-                        c=Arc::new(next);
-                    }
-                }
-                r=&mut listener=>{if let Err(e)=r{eprintln!("registration: {e}")}break}
-                Some(r)=sessions.join_next(), if !sessions.is_empty()=>match r{Ok(Ok(()))=>{},Ok(Err(e))=>eprintln!("peer: {e}"),Err(e)=>eprintln!("task: {e}")},
-                Some((mut w,policy))=rx.recv()=>{
-                    let Ok(slot)=slots.clone().try_acquire_owned() else{continue};
-                    let (c,attempts,hub)=(c.clone(),limits.clone(),hub.clone());
-                    sessions.spawn(async move {
-                        let _slot=slot;
-                        match timeout(Duration::from_secs(120),identity::accept_with_hub(&mut w,&c,&attempts,policy,Some(&hub))).await??{
-                            Access::Named(controller)=>mux::serve(w,c,controller,hub).await,
-                            Access::Legacy(lr,_lease)=>legacy::serve(w,c,*lr).await,
-                            Access::Baseline(_lease)=>{
-                                let (mut r,mut out)=tokio::io::split(mux::encrypted(w)?);
-                                tokio::io::copy(&mut r,&mut out).await?;
-                                Ok(())
-                            }
-                        }
-                    });
-                }
-            }
-        }
-        sessions.shutdown().await;
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
-}
 #[derive(Subcommand)]
 enum RequestAction {
     List,
@@ -397,7 +339,10 @@ async fn main() -> Result<()> {
             }
             c.store(&args.config)
         }
-        Command::Serve => serve(&args.config).await,
+        Command::Serve => tokio::select! {
+            result = nekotunnel::host::serve(&args.config, None) => result,
+            _ = tokio::signal::ctrl_c() => Ok(()),
+        },
         Command::Requests { action } => {
             let payload = match action {
                 RequestAction::List => serde_json::json!({"cmd": "list"}),

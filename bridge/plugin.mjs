@@ -1,6 +1,7 @@
 // Cordis Host plugin for both dsh web and the already running Desktop Host.
 import {readFile} from 'node:fs/promises'
 import {registerHarness,peerProvider} from './harness.mjs'
+import {embeddedHost,configuredHost,attachedHost,hasEmbedded} from './embedded.mjs'
 import {serve} from '../sdk.mjs'
 import {existingHost} from './desktop.mjs'
 
@@ -9,9 +10,9 @@ export const name='neko-tunnel'
 export const inject=['webServer','connection','connection.authentication']
 
 export async function apply(ctx){
-  const config=process.env.NEKO_CONFIG
+  const config=await configuredHost()
   const service=process.env.NEKO_SERVICE??'harness'
-  if(!config)throw Error('NekoTunnel requires NEKO_CONFIG')
+  if(!config)return // A newly installed, unconfigured bundle remains dormant.
   const ipc=JSON.parse(await readFile(config,'utf8')).services[service]
   if(!ipc?.startsWith('scoped:'))throw Error('Expected a scoped Harness IPC service')
   const provider=peerProvider(ctx,{webRoot:process.env.NEKO_WEB_ROOT})
@@ -26,8 +27,9 @@ export async function apply(ctx){
     bridge=await registerHarness({ipc,provider})
     // Desktop only binds its private endpoint. Sharing starts explicitly from
     // the trusted main process, and stopping it must leave this Host running.
-    if(!process.env.NEKO_EXTERNAL_RUNTIME&&!process.env.NEKO_DESKTOP_BRIDGE&&!(await existingHost(config))){
-      runtime=await serve({config,onStatus:line=>console.error('[NekoTunnel]',line)})
+    if(!process.env.NEKO_EXTERNAL_RUNTIME&&!process.env.NEKO_DESKTOP_BRIDGE&&
+       !(hasEmbedded()?attachedHost(config):await existingHost(config))){
+      runtime=hasEmbedded()?await embeddedHost({config}):await serve({config,onStatus:line=>console.error('[NekoTunnel]',line)})
       runtime.done.then(()=>{if(!stopped){console.error('[NekoTunnel] runtime stopped');void close()}})
     }
     ctx.effect(()=>close,'NekoTunnel: stop local bridge')

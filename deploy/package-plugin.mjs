@@ -9,14 +9,14 @@ assert.match(platform,/^(linux|windows)-(x64|arm64)$/)
 const windows = platform.startsWith('windows')
 const arm = platform.endsWith('arm64')
 const version = JSON.parse(await readFile('package.json','utf8')).version
-assert.equal(version,'0.1.0')
+assert.equal(version,'0.1.1')
 const out = resolve('dist','NekoTunnel-'+version+'-'+platform)
 await mkdir('dist',{recursive:true})
 await mkdir(out)
 for (const dir of ['bin','docs','bridge','include']) await mkdir(join(out,dir))
 const resources = [
   'README.md','LICENSE','package.json','sdk.mjs','events.mjs','files.mjs','include/nekotunnel.h',
-  ...['host','harness','managed','desktop','files-cli','plugin','stdio'].map(n=>'bridge/'+n+'.mjs'),
+  ...['host','embedded','harness','managed','desktop','files-cli','plugin','stdio'].map(n=>'bridge/'+n+'.mjs'),
   'bridge/cordis.patch.yml',
   ...['ACCESS','QUICKSTART','INTEGRATIONS','NETWORK','PLUGIN'].map(n=>'docs/'+n+'.md')
 ]
@@ -38,8 +38,30 @@ for (const file of windows?['nekotunnel.exe','nekotunnel.dll']:['nekotunnel','li
   await copyFile(path,join(out,'bin',file))
   await chmod(join(out,'bin',file),0o755)
 }
+const addon=join(build,'nekotunnel.node')
+const header=await readFile(addon)
+assert.equal(windows ? header.readUInt16LE(header.readUInt32LE(0x3c)+4) : header.readUInt16LE(18),
+  windows ? (arm?0xaa64:0x8664) : (arm?183:62))
+await copyFile(addon,join(out,'bin/nekotunnel.node'))
 const plugin=await import(pathToFileURL(join(out,'bridge/plugin.mjs')))
 assert.equal(plugin.name,'neko-tunnel')
 assert.equal(typeof plugin.apply,'function')
 await writeFile(join(out,'VERSION'),version+'\n')
 console.log('Checked',platform,'plugin entry and native binaries')
+
+// The DSH installer expects dsh.bundle.patch in the root manifest.
+// Keep the CLI/SDK archive and the installable npm tarball distinct.
+const pkg=resolve('dist','bundle-'+platform)
+await mkdir(pkg)
+for(const dir of ['bridge','bin'])await mkdir(join(pkg,dir))
+for(const resource of ['LICENSE','sdk.mjs','bin/nekotunnel.node',...resources.filter(p=>p.startsWith('bridge/'))]){
+  await copyFile(join(out,resource),join(pkg,resource))
+}
+await copyFile('docs/PLUGIN.md',join(pkg,'README.md'))
+await writeFile(join(pkg,'package.json'),JSON.stringify({
+  name:'@aoinyanko/dsh-nekotunnel',version,type:'module',license:'AGPL-3.0-only',
+  description:'NekoTunnel for DeepSeek Harness — encrypted application sharing by RustDesk ID',
+  os:[windows?'win32':'linux'],cpu:[arm?'arm64':'x64'],engines:{node:'>=22'},
+  main:'./bridge/plugin.mjs',exports:{'.':'./bridge/plugin.mjs','./package.json':'./package.json','./bridge/cordis.patch.yml':'./bridge/cordis.patch.yml'},
+  dsh:{bundle:{patch:'./bridge/cordis.patch.yml'}}
+},null,2)+'\n')

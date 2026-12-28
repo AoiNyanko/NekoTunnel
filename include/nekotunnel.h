@@ -9,6 +9,7 @@
 extern "C" {
 #endif
 
+char *neko_host_command(const char *request_json);
 char *neko_ensure_identity(const char *path);
 char *neko_connect_bridge(const char *params_json);
 void neko_cancel_connect(uint64_t connect_id);

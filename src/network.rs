@@ -656,7 +656,11 @@ async fn incoming_primary(c: &Config, event: R, v6: bytes::Bytes) -> Result<Wire
     drop(s);
     accept_tcp_punch(addr, punch_peer).await
 }
-pub async fn listen(c: Arc<Config>, tx: tokio::sync::mpsc::Sender<(Wire, u64)>) -> Result<()> {
+pub async fn listen(
+    c: Arc<Config>,
+    tx: tokio::sync::mpsc::Sender<(Wire, u64)>,
+    ready: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<()> {
     let (socket, addr) = udp(&c.server).await?;
     socket.connect(addr).await?;
     let pk = message(R::RegisterPk(rv::RegisterPk {
@@ -674,6 +678,7 @@ pub async fn listen(c: Arc<Config>, tx: tokio::sync::mpsc::Sender<(Wire, u64)>) 
     let mut buf = [0; 65536];
     let slots = Arc::new(Semaphore::new(24));
     let mut tick = interval(Duration::from_secs(10));
+    let mut incoming_tasks = tokio::task::JoinSet::new();
     let mut registered = false;
     let mut missed = 0;
     let api_task = tokio::spawn(crate::api::run(c.clone()));
@@ -686,6 +691,7 @@ pub async fn listen(c: Arc<Config>, tx: tokio::sync::mpsc::Sender<(Wire, u64)>) 
     let _api_guard = AbortOnDrop(api_task);
     loop {
         tokio::select! {
+            _=incoming_tasks.join_next(), if !incoming_tasks.is_empty()=>{},
             _=tick.tick()=>{
                 ensure!(missed<4,"hbbs unreachable");
                 socket.send(if registered{&heartbeat}else{&pk}).await?;
@@ -702,7 +708,7 @@ pub async fn listen(c: Arc<Config>, tx: tokio::sync::mpsc::Sender<(Wire, u64)>) 
                         ensure!(r.result.enum_value()==Ok(rv::register_pk_response::Result::OK),"hbbs registration refused: {:?}",r.result);
                         missed=0;
                         if !registered {
-                            println!("READY registered");
+                            if let Some(flag)=&ready {flag.store(true,std::sync::atomic::Ordering::Release);} else {println!("READY registered");}
                             registered=true;
                             let _ = socket.send(&heartbeat).await;
                         }
@@ -712,7 +718,7 @@ pub async fn listen(c: Arc<Config>, tx: tokio::sync::mpsc::Sender<(Wire, u64)>) 
                         if policy & ((1<<7)|(1<<3)|(1<<6))==0{continue}
                         let Ok(slot)=slots.clone().try_acquire_owned() else {continue};
                         let (c,tx)=(c.clone(),tx.clone());
-                        tokio::spawn(async move{
+                        incoming_tasks.spawn(async move{
                             let _slot=slot;
                             match timeout(Duration::from_secs(12),incoming(&c,r)).await{
                                 Ok(Ok(w))=>{let _=tx.send((w,policy)).await;}

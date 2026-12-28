@@ -14,7 +14,7 @@ lib="$(dirname "$bin")/libnekotunnel.so"
 if [[ -f "$lib" ]]; then install -m 700 "$lib" "$out/bin/"; fi
 install -m 700 "$bin" "$out/bin/nekotunnel"
 install -m 700 deploy/host.sh "$out/host.sh"
-cp bridge/{host.mjs,desktop.mjs,plugin.mjs,cordis.patch.yml,files-cli.mjs,managed.mjs,harness.mjs,stdio.mjs} "$out/bridge/"
+cp bridge/{host.mjs,embedded.mjs,desktop.mjs,plugin.mjs,cordis.patch.yml,files-cli.mjs,managed.mjs,harness.mjs,stdio.mjs} "$out/bridge/"
 cp sdk.mjs files.mjs events.mjs package.json LICENSE README.md "$out/"
 cp docs/{QUICKSTART,ACCESS,INTEGRATIONS,NETWORK}.md "$out/docs/"
 cp docs/{QUICKSTART,ACCESS}.md "$out/"
