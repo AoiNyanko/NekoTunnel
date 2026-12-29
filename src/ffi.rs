@@ -174,7 +174,13 @@ pub unsafe extern "C" fn neko_connect_bridge(params_json: *const c_char) -> *mut
     let result = read_c_str(params_json).and_then(|raw| {
         connect_bridge(serde_json::from_str(&raw).context("invalid connect params")?)
     });
-    to_c_json(result.unwrap_or_else(|e| json!({"ok":false,"error":format!("{e:#}")})))
+    to_c_json(result.unwrap_or_else(|e| {
+        if e.is::<identity::PasswordRejected>() {
+            json!({"ok":false,"error":"password rejected","code":"password_rejected"})
+        } else {
+            json!({"ok":false,"error":format!("{e:#}")})
+        }
+    }))
 }
 
 fn connect_bridge(params: ConnectParams) -> Result<serde_json::Value> {
@@ -381,6 +387,19 @@ fn host_command_inner(text: &str) -> Result<serde_json::Value> {
             return Ok(json!({"ok":true,"alive":neko_bridge_alive(h)==1}));
         }
         _ => {}
+    }
+    #[cfg(feature = "node")]
+    if action == "forget_device" {
+        let file = Path::new(p["config"].as_str().context("missing profile")?);
+        let device = p["device"].as_str().context("missing device")?;
+        let _guard = rt.enter();
+        crate::approval::ApprovalHub::forget_offline(file, &Config::load(file)?, device)?;
+        return Ok(json!({"ok":true}));
+    }
+    if action == "devices" {
+        let file = Path::new(p["config"].as_str().context("missing profile")?);
+        let cfg = Config::load(file)?;
+        return Ok(json!({"ok":true,"devices":crate::approval::ApprovalHub::history(file,&cfg)?}));
     }
     if action == "attached" {
         let file = Path::new(p["config"].as_str().context("missing profile")?);

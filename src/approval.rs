@@ -17,6 +17,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[path = "devices.rs"]
+mod devices;
 const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz";
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
 pub const ADMIN_SERVICE: &str = "nekotunnel.admin";
@@ -59,6 +61,7 @@ struct Online {
     disconnect: oneshot::Sender<()>,
 }
 struct State {
+    devices: devices::Directory,
     password: String,
     generation: u64,
     temporary_uses: usize,
@@ -142,12 +145,32 @@ impl ApprovalHub {
             mode,
             state: Mutex::new(State {
                 password: generate_temp_password(),
+                devices: Default::default(),
                 generation: 1,
                 temporary_uses: 0,
                 pending: BTreeMap::new(),
                 sessions: BTreeMap::new(),
             }),
         })
+    }
+    pub fn for_profile(path: &Path, c: &crate::identity::Config) -> Result<Arc<Self>> {
+        let hub = Self::with_mode(c.id.clone(), c.auth_mode);
+        hub.state.lock().unwrap().devices = devices::Directory::open(path, c)?;
+        Ok(hub)
+    }
+    #[cfg(feature = "node")]
+    pub fn forget_offline(path: &Path, c: &crate::identity::Config, id: &str) -> Result<()> {
+        // Reserve the same owner endpoint as a running Host while editing.
+        let hub = Self::with_mode(c.id.clone(), c.auth_mode);
+        let _reservation = admin_listener(admin_ipc_endpoint(path), hub)?;
+        devices::Directory::open(path, c)?.forget(id)?;
+        Ok(())
+    }
+    pub fn history(path: &Path, c: &crate::identity::Config) -> Result<Value> {
+        Ok(json!(devices::Directory::open(path, c)?
+            .rows
+            .values()
+            .collect::<Vec<_>>()))
     }
     pub fn temporary(&self) -> (String, u64) {
         let state = self.state.lock().unwrap();
@@ -173,6 +196,9 @@ impl ApprovalHub {
         let mut state = self.state.lock().unwrap();
         let id = Uuid::new_v4();
         let (disconnect, disconnected) = oneshot::channel();
+        if !who.client_id.is_empty() && state.devices.record(&who, false).is_err() {
+            eprintln!("Unable to save device history");
+        }
         state.sessions.insert(
             id,
             Online {
@@ -200,6 +226,9 @@ impl ApprovalHub {
         let (tx, rx) = oneshot::channel();
         let id = {
             let mut state = self.state.lock().unwrap();
+            if state.devices.trusts(&who) {
+                return true;
+            }
             if state.pending.len() >= 16 {
                 return false;
             }
@@ -289,6 +318,7 @@ impl ApprovalHub {
                     })
                     .collect();
                 let mut result = json!({"ok":true,"id":self.host_id,"auth_mode":self.mode,"pending":pending,"sessions":sessions});
+                result["devices"] = json!(state.devices.rows.values().collect::<Vec<_>>());
                 if self.mode != AuthMode::Approve {
                     result["temp_password"] = json!(state.password);
                 }
@@ -299,12 +329,22 @@ impl ApprovalHub {
                 state.rotate();
                 Ok(json!({"ok":true,"temp_password":state.password}))
             }
-            AdminCmd::Approve { id } | AdminCmd::Deny { id } => {
-                let allow = matches!(cmd, AdminCmd::Approve { .. });
+            AdminCmd::Forget { device } => {
+                let key = state.devices.forget(&device)?;
+                state.sessions.retain(|_, s| s.who.key != key);
+                state.pending.retain(|_, p| p.who.key != key);
+                Ok(json!({"ok":true}))
+            }
+            AdminCmd::Approve { id } | AdminCmd::ApproveRemember { id } | AdminCmd::Deny { id } => {
+                let allow = !matches!(cmd, AdminCmd::Deny { .. });
                 ensure!(
                     state.pending.get(&id).is_some_and(visible),
                     "request not found"
                 );
+                if matches!(cmd, AdminCmd::ApproveRemember { .. }) {
+                    let who = state.pending[&id].who.clone();
+                    state.devices.record(&who, true)?;
+                }
                 let p = state.pending.remove(&id).context("request not found")?;
                 ensure!(p.tx.send(allow).is_ok(), "request expired");
                 Ok(json!({"ok":true,"id":id,"decision":if allow{"approved"}else{"denied"}}))
@@ -337,6 +377,8 @@ enum AdminCmd {
     RefreshPassword,
     List,
     Approve { id: u64 },
+    ApproveRemember { id: u64 },
+    Forget { device: String },
     Deny { id: u64 },
     Delegate { session: String },
     Revoke { session: String },
@@ -493,6 +535,67 @@ mod tests {
         .await
         .unwrap();
         (id, task)
+    }
+    #[tokio::test]
+    async fn remembered_approval_is_scoped_persistent_and_revocable() {
+        let (mut profile, _, _) = crate::identity::tests::fixture();
+        let file = std::env::temp_dir().join(format!("{}.json", Uuid::new_v4()));
+        let open = |c: &crate::identity::Config| ApprovalHub::for_profile(&file, c).unwrap();
+        let hub = open(&profile);
+        let who = client("signed", &["harness"]);
+        let (id, wait) = request(&hub, who.clone()).await;
+        let delegate = hub.online(client("delegate", &["harness"])).unwrap();
+        hub.execute(
+            None,
+            AdminCmd::Delegate {
+                session: delegate.id.to_string(),
+            },
+        )
+        .unwrap();
+        assert!(hub
+            .execute(Some(delegate.id), AdminCmd::ApproveRemember { id })
+            .is_err());
+        hub.execute(None, AdminCmd::ApproveRemember { id }).unwrap();
+        assert!(wait.await.unwrap());
+        drop(delegate);
+        drop(hub);
+        let hub = open(&profile);
+        assert!(hub.request(who.clone()).await);
+        for changed in [
+            Controller {
+                key: "other".into(),
+                ..who.clone()
+            },
+            Controller {
+                client_id: "other".into(),
+                ..who.clone()
+            },
+            client("signed", &["harness", "files"]),
+        ] {
+            let (id, wait) = request(&hub, changed).await;
+            hub.execute(None, AdminCmd::Deny { id }).unwrap();
+            assert!(!wait.await.unwrap());
+        }
+        let mut online = hub.online(who.clone()).unwrap();
+        let status = hub.execute(None, AdminCmd::Status).unwrap();
+        let device = status["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["trusted"] == true)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        profile.id = "999999999".into();
+        assert!(open(&profile).state.lock().unwrap().devices.rows.is_empty());
+        hub.execute(None, AdminCmd::Forget { device }).unwrap();
+        let _ = timeout(Duration::from_secs(1), &mut online.disconnected)
+            .await
+            .unwrap();
+        profile.id = "123456789".into();
+        assert!(!open(&profile).state.lock().unwrap().devices.trusts(&who));
+        std::fs::remove_file(file.with_extension("devices.json")).unwrap();
     }
     #[tokio::test]
     async fn approval_lifetime_and_single_decision() {

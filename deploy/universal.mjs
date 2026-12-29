@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 await mkdir('universal')
 for (const platform of ['linux','windows']) for (const arch of ['x64','arm64']) {
   const os = platform==='linux'?'linux':'win32'
-  const name = 'dsh-nekotunnel-0.1.3-'+platform+'-'+arch+'.tgz'
+  const name = 'dsh-nekotunnel-0.1.4-'+platform+'-'+arch+'.tgz'
   const first = platform==='linux' && arch==='x64'
   execFileSync('tar',['-xzf',name,'-C','universal','--strip-components=1',...(first?[]:['package/bin/nekotunnel.node'])])
   const path = 'universal/bin/'+os+'-'+arch+'.node'

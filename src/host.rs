@@ -24,7 +24,7 @@ pub async fn serve(path: &Path, registered: Option<Arc<AtomicBool>>) -> Result<(
         let mut c = Arc::new(Config::load(path)?);
         ensure!(c.can_serve(), "create a host config with init --host");
         let (tx, mut rx) = mpsc::channel(16);
-        let hub = approval::ApprovalHub::with_mode(c.id.clone(), c.auth_mode);
+        let hub = approval::ApprovalHub::for_profile(path, &c)?;
         let admin_ep = approval::admin_ipc_endpoint(path);
         let admin = approval::admin_listener(admin_ep, hub.clone())?;
         tokio::pin!(admin);

@@ -3,7 +3,7 @@
 ## Install into the Web profile
 
 ```sh
-dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.1.3/dsh-nekotunnel.tgz
+dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.1.4/dsh-nekotunnel.tgz
 ```
 
 Alternatively, pass a local .tgz path. No npm account or install script is needed. The plugin loads a native module inside the Host and stays idle without configuration.
@@ -22,6 +22,12 @@ Existing 0.1.1 and 0.1.2 profiles keep their configuration and prior startup beh
 ## Incoming connections and permanent passwords
 
 For manual approval, select **密码或机主批准** or **仅机主批准** under **共享本机 → 接入方式与 ID 白名单** before starting sharing. Leave the controller's password field empty. On the Host, keep the local Web app open. A lower-left card shows the requesting controller and the remaining time, even with Settings closed. Check the ID and expand the device key before approving. Requests expire after 60 seconds. Hidden tabs check again when visible. No OS notification permission is required. Delegated controllers can still review requests in their connection panel.
+
+**同意此次接入** is valid once. **同意并记住** is a local owner decision for future passwordless requests with the same signed ID, key and service list. The allowlist, authentication mode and any second factor still apply. Check the public key before remembering a controller. The ID alone is insufficient.
+
+**Device management** shows the active Gateway connection once a remote workspace opens. The controller must support DeviceHub presence. The plugin's **共享本机 → 接入记录** separately tracks authenticated tunnels and retains offline devices across restarts. Removing a device disconnects all its sessions and revokes remembered approval, even if it knows a password. To prevent a fresh password login, also change the password or restrict access. You can remove a record while sharing is stopped. Native logout uses the running Host's device revocation handler.
+
+The profile's private `host.devices.json` contains public device identifiers, last login and service scopes. It stores up to 128 records and evicts the oldest non-trusted record first. Deleting the file while the Host is stopped clears this history and all remembered decisions.
 
 In **共享本机 → 固定密码**, enter the same 12–128 character password twice and save. Use a unique password without leading or trailing whitespace. The Host stores a salted verifier. Existing inbound connections close when credentials change. Clearing the permanent password replaces its verifier and leaves the temporary-password mechanism intact. Temporary password rotation does not invalidate a permanent password. Approval-only mode ignores both password types.
 

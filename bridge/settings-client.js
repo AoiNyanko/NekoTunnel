@@ -42,7 +42,8 @@ window.__ModuleLoader__.load({
       return (items||[]).map(x=>h('div',{className:'nt-entry',key:x.id},
         h('strong',null,'接入申请 · '+(x.client_id||'未知 ID')),
         h('code',null,x.key),hint((x.services||[]).join(' · ')),
-        row(...['approve','deny'].map(cmd=>button(cmd==='approve'?'同意此次接入':'拒绝',
+        row(!remote&&x.client_id&&button('同意并记住',()=>run('approve_remember',{id:x.id}),busy),
+          ...['approve','deny'].map(cmd=>button(cmd==='approve'?'同意此次接入':'拒绝',
           ()=>run(remote?'remote':cmd,{cmd,id:x.id}),busy)))))
     }
     function Policy({profile,busy,run}){
@@ -102,7 +103,20 @@ window.__ModuleLoader__.load({
         ...(d.sessions||[]).map(x=>h('div',{key:x.session,className:'nt-entry'},
           h('strong',null,'在线设备 · '+(x.client_id||'未知 ID')),h('code',null,x.key),
           row(button(x.delegated?'撤销代审':'委托审批',()=>run(x.delegated?'revoke':'delegate',{session:x.session}),busy),
-            button('断开设备',()=>run('disconnect',{session:x.session}),busy)))))
+            button('断开设备',()=>run('disconnect',{session:x.session}),busy)))),
+        !!d.devices?.length&&h('div',null,
+          h('strong',null,'接入记录'),
+          hint('记住后，具有相同 ID 和公钥的设备再次申请相同权限时自动通过。代审仅当次有效。'),
+          ...[...d.devices].sort((a,b)=>b.last_login-a.last_login).map(x=>{
+            const online=d.sessions?.some(s=>s.key===x.key&&s.client_id===x.client_id)
+            return h('div',{key:x.id,className:'nt-entry'},
+              row(h('strong',null,x.client_id),h('span',null,online?'在线':'离线'),h('span',null,x.trusted?'已记住许可':'需要验证')),
+              hint('最近接入 · '+new Date(x.last_login).toLocaleString()),
+              h('details',null,h('summary',null,'设备公钥'),h('code',null,x.key)),
+              button(x.trusted?'撤销许可并移除':'移除记录',()=>{
+                if(confirm('移除记录将断开该设备的所有连接，并撤销已记住的许可。仍可使用有效密码或重新申请接入。'))run('forget',{device:x.id})
+              },busy||d.external))
+          })))
     }
     function Connect({data:d,busy,run}){
       const [id,I]=useState(''),[password,P]=useState(''),[otp,O]=useState(''),[route,R]=useState('auto')
@@ -183,7 +197,8 @@ window.__ModuleLoader__.load({
         hint('同意后，该设备能操作本机 Harness、修改文件和执行命令。'),
         h('details',null,h('summary',null,'核对设备公钥'),h('code',null,item.key)),
         failure===item.id&&hint('操作未确认，请核对申请状态。'),
-        row(button('拒绝',()=>decide('deny'),working),button('同意此次接入',()=>decide('approve'),working,true)))
+        row(button('拒绝',()=>decide('deny'),working),item.client_id&&button('同意并记住',()=>decide('approve_remember'),working),
+          button('同意此次接入',()=>decide('approve'),working,true)))
     }
     function Panel(){
       const [data,D]=useState(null),[tab,T]=useState('connect'),[busy,B]=useState(false),[error,E]=useState('')

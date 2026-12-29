@@ -38,7 +38,30 @@ function binding(p){
 export async function installSettings(ctx){
   const dir=resolve(process.env.DSH_HOME || join(homedir(),'.dsh'),'nekotunnel')
   const file=join(dir,'host.json'), client=join(dir,'client.json'), pref=join(dir,'startup')
-  const provider=peerProvider(ctx)
+  // Bind the authenticated Gateway Peer, never a device supplied by an HTTP caller.
+  // DeviceHub derives its own current-device marker and presence from that Peer.
+  let hub
+  const provider=peerProvider(ctx,{onPeer(peer,{sessionId,publicKey}){
+    if(!runtime||!hub)return
+    const {sessions,devices}=runtime.admin({cmd:'status'})
+    const live=sessions.find(x=>x.session===sessionId&&x.key===publicKey)
+    const device=devices?.find(x=>x.key===publicKey&&x.client_id===live?.client_id)
+    if(!device)return
+    hub.bind(peer,{id:device.id,kind:'nekotunnel',model:'NekoTunnel · '+device.client_id,
+      loginAt:device.last_login,secure:false})
+  }})
+  ctx.inject?.(['deviceHub'],scope=>{
+    hub=scope.deviceHub
+    scope.effect(()=>()=>{hub=undefined},'NekoTunnel: device directory')
+    hub.registerLogoutProvider('nekotunnel',{
+      mode:'revoke',
+      ownsDevice:id=>!!runtime?.admin({cmd:'status'}).devices?.some(x=>x.id===id),
+      revokeDevice:device=>{
+        runtime.admin({cmd:'forget',device})
+        return {state:'revoked'}
+      }
+    })
+  })
   let profile,runtime,bridge,external=false,busy=false,closing=false,remote,pending,auto=false
   const lifetime=new AbortController()
   async function reload(){
@@ -124,6 +147,7 @@ export async function installSettings(ctx){
     if(remote&&!command({action:'alive',handle:remote.handle}).alive)disconnect()
     const state=runtime?.admin({cmd:'status'})??{}
     return {ok:true,sharing:!!runtime,external,auto,pending:state.pending,sessions:state.sessions,
+      devices:state.devices??(profile&&!external?command({action:'devices',config:file}).devices:[]),
       password:state.temp_password,connecting:!!pending,remote:remote&&{peer:remote.peer,path:remote.path},
       profile:profile&&{id:profile.id,server:profile.server,relay:profile.relay,key:profile.key,api:profile.api_server,
         mode:profile.auth_mode??'both',enabled:profile.allowlist?.enabled??false,
@@ -156,7 +180,12 @@ export async function installSettings(ctx){
           await writeFile(pref,p.enabled?binding(profile):'off',{mode:0o600})
           auto=p.enabled
           break
-        case 'refresh_password':case 'approve':case 'deny':case 'delegate':case 'revoke':case 'disconnect':
+        case 'forget':
+          if(runtime)runtime.admin({cmd:'forget',device:p.device})
+          else if(profile&&!external)command({action:'forget_device',config:file,device:p.device})
+          else throw Error('External Host')
+          break
+        case 'refresh_password':case 'approve_remember':case 'approve':case 'deny':case 'delegate':case 'revoke':case 'disconnect':
           runtime.admin({cmd:p.action,id:p.id,session:p.session})
           break
         default:throw Error('Unsupported command')

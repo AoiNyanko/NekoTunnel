@@ -2,7 +2,7 @@ use super::*;
 use tokio::time::timeout;
 
 const PASSWORD: &str = "test-only-host-password";
-fn fixture() -> (Config, Config, Vec<u8>) {
+pub(crate) fn fixture() -> (Config, Config, Vec<u8>) {
     hbb_common::sodiumoxide::init().unwrap();
     let (root, issuer) = sign::gen_keypair();
     let config = |id: &str| {
@@ -59,6 +59,11 @@ async fn login(
     let result = dial(&mut b, &c, &id, &cert, pass, otp, false).await;
     drop(b);
     let accepted = matches!(task.await.unwrap(), Ok(Access::Named(_)));
+    if pass == "wrong" {
+        assert!(result
+            .as_ref()
+            .is_err_and(|err| err.is::<PasswordRejected>()));
+    }
     assert_eq!(result.is_ok(), accepted);
     accepted
 }

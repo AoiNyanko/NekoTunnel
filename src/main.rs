@@ -191,6 +191,13 @@ enum RequestAction {
     List,
     Approve {
         id: u64,
+        /// Allow future manual requests by this signed ID and key for the same services.
+        #[arg(long)]
+        remember: bool,
+    },
+    /// Remove a device UUID from auth status, ending its sessions and trust.
+    Forget {
+        device: String,
     },
     Deny {
         id: u64,
@@ -346,7 +353,12 @@ async fn main() -> Result<()> {
         Command::Requests { action } => {
             let payload = match action {
                 RequestAction::List => serde_json::json!({"cmd": "list"}),
-                RequestAction::Approve { id } => serde_json::json!({"cmd": "approve", "id": id}),
+                RequestAction::Approve { id, remember } => {
+                    serde_json::json!({"cmd": if remember {"approve_remember"} else {"approve"}, "id": id})
+                }
+                RequestAction::Forget { device } => {
+                    serde_json::json!({"cmd":"forget","device":device})
+                }
                 RequestAction::Deny { id } => serde_json::json!({"cmd": "deny", "id": id}),
                 RequestAction::Delegate { session } => {
                     serde_json::json!({"cmd": "delegate", "session": session})

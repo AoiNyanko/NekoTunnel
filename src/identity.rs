@@ -25,7 +25,7 @@ const V1: &[u8] = b"nekotunnel/1+yamux";
 const EXT: u32 = 31001;
 #[cfg(test)]
 #[path = "identity_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -270,26 +270,31 @@ impl Config {
     }
     pub fn store(&self, path: &Path) -> Result<()> {
         self.validate()?;
-        let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-        let mut opts = fs::OpenOptions::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.write(true).create_new(true).open(&tmp)?;
-        let result = (|| -> Result<()> {
-            serde_json::to_writer_pretty(&mut f, self)?;
-            f.sync_all()?;
-            drop(f);
-            fs::rename(&tmp, path)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        result
+        atomic_json(path, self)
     }
+}
+pub(crate) fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut opts = fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.write(true).create_new(true).open(&tmp)?;
+    let result = (|| -> Result<()> {
+        serde_json::to_writer_pretty(&mut f, value)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+impl Config {
     pub fn root(&self) -> Result<sign::PublicKey> {
         sign::PublicKey::from_slice(&B64.decode(&self.key)?).context("bad hbbs key")
     }
@@ -368,6 +373,15 @@ pub fn valid_service(name: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
+
+#[derive(Debug)]
+pub struct PasswordRejected;
+impl std::fmt::Display for PasswordRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("tunnel password rejected")
+    }
+}
+impl std::error::Error for PasswordRejected {}
 
 pub async fn packet(w: &mut Wire) -> Result<Vec<u8>> {
     loop {
@@ -501,7 +515,11 @@ pub async fn dial(
         manual_approve,
     };
     w.send_raw(serde_json::to_vec(&login)?).await?;
-    ensure!(packet(w).await? == V1, "tunnel login refused");
+    let reply = packet(w).await?;
+    if !manual_approve && reply == b"password_rejected" {
+        return Err(PasswordRejected.into());
+    }
+    ensure!(reply == V1, "tunnel login refused");
     Ok(())
 }
 
@@ -756,7 +774,23 @@ pub async fn accept_with_hub(
         false
     };
     if !key_granted || !approved || !valid || !otp || !admitted {
-        w.send_raw(b"refused".to_vec()).await?;
+        // Keep multi-factor and policy failures indistinguishable.
+        let password_only = !pw_ok
+            && !auth.manual_approve
+            && !auth.baseline
+            && response.len() == 32
+            && c.totp.is_none()
+            && c.auth_mode != crate::approval::AuthMode::Approve
+            && valid
+            && signed_id
+            && admitted
+            && key_granted;
+        let reason: &[u8] = if password_only {
+            b"password_rejected"
+        } else {
+            b"refused"
+        };
+        w.send_raw(reason.to_vec()).await?;
         bail!("login refused")
     }
     limits.success();

@@ -118,7 +118,7 @@ function desktopAssets(root,ctx,peer){
 
 // Use a separate ephemeral credential for each authenticated tunnel session.
 // It exists only on the Host loopback hop. Never forward a Desktop owner cookie.
-export function peerProvider(ctx,{webRoot}={}){
+export function peerProvider(ctx,{webRoot,onPeer}={}){
   const peers=new Map()
   const unregister=ctx.connection.authentication.register({
     authenticate({headers}){
@@ -127,11 +127,13 @@ export function peerProvider(ctx,{webRoot}={}){
     }
   })
   return {
-    async create(){
+    async create(session){
       const url=new URL(ctx.webServer.getOrigin())
       if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||!url.port)throw Error('expected a loopback Harness Host')
       if(webRoot)await realpath(webRoot)
       const peer=ctx.connection.createPeer({principal:{kind:'owner'}})
+      try {onPeer?.(peer,session)}
+      catch{await peer.dispose();throw Error('Device binding failed')}
       const cookie='neko-session='+randomBytes(32).toString('hex')
       peers.set(cookie,peer)
       const agent=new http.Agent({keepAlive:true,maxSockets:64})
@@ -159,7 +161,7 @@ export async function registerHarness({ipc,launchUrl,provider}){
     let entry=clients.get(sessionId)
     if(!entry){
       if(clients.size>=64)throw Error('too many Harness sessions')
-      entry={key:publicKey,ready:provider?provider.create():owner(launchUrl),count:0}
+      entry={key:publicKey,ready:provider?provider.create({sessionId,publicKey}):owner(launchUrl),count:0}
       clients.set(sessionId,entry)
     }
     if(entry.key!==publicKey)throw Error('session mismatch')
