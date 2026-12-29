@@ -1,5 +1,41 @@
 # 网络验证与连接问题
 
+## 0.2.0 中继与直连设置
+
+普通用户保持自动即可。主控按设备保存路径与传输偏好，分享端可在服务器设置中配置网关。以下字段均为可选项。
+
+| 字段 | 可用值 | 作用 |
+| --- | --- | --- |
+| `ip_family` | `auto`、`ipv4`、`ipv6` | 地址族软偏好，另一族仍可用 |
+| `protocol` | `auto`、`tcp`、`quic`、`kcp`、`webrtc`、`wss` | 选择传输协议。强制直连与强制中继互斥 |
+| `wss` | `wss://域名[:端口]` | 校验证书的信令网关，使用 `/ws/id`。原单网关仍使用同一地址的 `/ws/relay` |
+| `relay_mode` | `auto`、`fixed` | 自动采用 HBBS 下发的 HBBR，未下发时回到 ID 主机的端口加一。固定模式要求填写 `relay` |
+| `relay_protocol` | `auto`、`tcp`、`ws`、`wss` | 未命中规则时的中继协议。自动跟随当前信令，传统方式用 TCP，WSS 信令用 WSS。单独设置 HTTPS API 不改变此选择 |
+| `relay_rules` | 最多 64 条 | 仅匹配指定中继的逻辑主机与端口。主机名忽略大小写，省略端口按 21117 处理 |
+
+例如在原服务器 JSON 里合入以下字段。节点 A 使用原生中继端口加二的 WS，节点 B 使用 WSS 443，节点 C 使用自定义 WSS 入口。新增节点仍走默认协议。两端的入口可以不同，但必须到达同一个 HBBR 实例。
+
+```json
+{
+  "relay_mode": "auto",
+  "relay_rules": [
+    {"relay":"a.example:21117","protocol":"ws"},
+    {"relay":"b.example:30117","protocol":"wss"},
+    {"relay":"c.example:21117","protocol":"wss","url":"wss://edge.example:8443/c"}
+  ]
+}
+```
+
+WS 与 WSS 默认路径都是 `/ws/relay`。WS 无 TLS，适合可信网络。自定义地址禁止用户信息、查询参数和片段，WSS 验证目标证书。协议覆盖只影响本端拨号，信令仍传递逻辑节点地址。未配置的远端候选如果只解析到内网或回环地址，需要本端先指定规则或固定地址。新下发的节点不会自动写入规则。
+
+旧配置没有 `relay_mode` 且已有 `relay` 时，保留固定地址和原单网关。手动清空中继或选「改用自动分配」后才会跟随下发节点。新版邀请可携带网络偏好，普通邀请继续使用 v1。公开邀请会暴露其中的服务器地址，请只通过可信渠道发送。
+
+Node SDK 通过 `serverConfig(profile)` 校验，`await configureServer({config, bin}, profile)` 更新现有配置，`invitation(device)` 和 `parseInvite(text)` 处理设备邀请。FFI 连接结果的 `relay_server` 为实际逻辑节点，直连时为空。中继路径标记为 `hbbr`、`ws` 或 `wss`。
+
+仅 WSS 模式不进行直连探测。自动模式只有配置网关时才尝试 WSS。WebRTC 只使用指定的 HBBS 作为 STUN 服务，未添加第三方 STUN 或 TURN。传输尝试结束后才进入登录与审批，不重放密码和工具操作。
+
+本轮 Windows 本地回环通过了 KCP、WebRTC 数据通道、WSS 注册与中继、错误证书拒绝和地址族回退。实网使用隔离的 Debian 临时回显服务，只授权测试主控。Windows 到 Debian 的强制 KCP 连接超时，WebRTC 在 ICE 阶段超时，指定 HBBR 的加密回显正常。没有调整路由、防火墙或生产服务。公网 WSS 仍待有实际入口后核验。
+
 ## TCP 反向接入候选版 · 2026-12-28
 
 共享端可能在会合回复到达前就完成 TCP 预连接，随后等控制端登录。旧控制端只会向外拨号，在回环环境复现了连接被拒绝。候选版仅在显式选择 `tcp` 时，尝试提前监听信令连接的本地地址和端口。收到回复后，只接受来源 IP 和端口都与非 LAN 的 TCP 候选相符的连接。允许原有拨号同时继续，保留原有超时、身份验证与权限检查。监听失败时仍能拨出。这个改动不调整 `auto`、`relay` 和 QUIC 的选路。

@@ -50,8 +50,16 @@ pub struct Config {
     pub id: String,
     pub server: String,
     pub relay: String,
+    #[serde(flatten)]
+    pub(crate) relay_options: crate::relay::Options,
     #[serde(default)]
     pub api_server: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ip_family: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub protocol: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wss: String,
     pub key: String,
     pub uuid: String,
     secret: String,
@@ -93,6 +101,25 @@ pub fn create(
     key: String,
     host: bool,
 ) -> Result<()> {
+    create_with_network(
+        path,
+        server,
+        relay,
+        api_server,
+        key,
+        host,
+        Default::default(),
+    )
+}
+pub(crate) fn create_with_network(
+    path: &Path,
+    server: String,
+    relay: String,
+    api_server: Option<String>,
+    key: String,
+    host: bool,
+    (ip_family, protocol, wss, relay_options): (String, String, String, crate::relay::Options),
+) -> Result<()> {
     let (_, secret) = sign::gen_keypair();
     let salt = uuid::Uuid::new_v4().simple().to_string();
     let verifier = if host {
@@ -106,7 +133,11 @@ pub fn create(
         id: (1000000000 + hbb_common::rand::random::<u32>() % 1000000000).to_string(),
         server,
         relay,
+        relay_options,
         api_server,
+        ip_family,
+        protocol,
+        wss,
         key,
         uuid: uuid::Uuid::new_v4().to_string(),
         secret: B64.encode(secret.0),
@@ -149,6 +180,8 @@ impl Config {
         Ok(c)
     }
     fn validate(&self) -> Result<()> {
+        crate::server_config::validate_network(&self.ip_family, &self.protocol, &self.wss)?;
+        self.relay_options.validate()?;
         ensure!(
             self.id.len() >= 6 && self.id.bytes().all(|b| b.is_ascii_digit()),
             "invalid ID"
@@ -314,7 +347,11 @@ impl Config {
             && self.secret == next.secret
             && self.server == next.server
             && self.relay == next.relay
+            && self.relay_options == next.relay_options
             && self.api_server == next.api_server
+            && self.ip_family == next.ip_family
+            && self.protocol == next.protocol
+            && self.wss == next.wss
             && self.key == next.key
     }
     pub fn can_serve(&self) -> bool {
@@ -338,7 +375,11 @@ impl Config {
             id: (1000000000 + hbb_common::rand::random::<u32>() % 1000000000).to_string(),
             server: "default".into(),
             relay: "default".into(),
+            relay_options: Default::default(),
             api_server: Some(String::new()),
+            ip_family: String::new(),
+            protocol: String::new(),
+            wss: String::new(),
             key: B64.encode([0u8; 32]),
             uuid: uuid::Uuid::new_v4().to_string(),
             secret: B64.encode(secret.0),
@@ -406,6 +447,12 @@ fn identify(data: &[u8], key: &sign::PublicKey, id: &str) -> Result<IdPk> {
     let msg = IdPk::parse_from_bytes(&raw)?;
     ensure!(msg.id == id && msg.pk.len() == 32, "wrong identity");
     Ok(msg)
+}
+
+/// The Host key signed by the configured ID server. Check a saved invitation
+/// against this identity before sending the controller's login or password.
+pub(crate) fn host_public(c: &Config, cert: &[u8], id: &str) -> Result<String> {
+    Ok(B64.encode(identify(cert, &c.root()?, id)?.pk))
 }
 
 fn proof(h: &[u8], challenge: &str) -> [u8; 32] {

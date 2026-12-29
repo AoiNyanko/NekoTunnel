@@ -4,10 +4,11 @@ param(
     [Parameter(Mandatory)][string]$Output,
     [string]$Electron = 'D:\SDK\Electron\44.11.5',
     [string]$GoRunner = "$PSScriptRoot\..\..\external\dsh-Go\app\build\windows\x64\runner\Release",
-    [string]$Version = '0.1.0-preview.3'
+    [string]$Version
 )
 $ErrorActionPreference = 'Stop'
 $src = (Resolve-Path "$PSScriptRoot\..").Path
+if (!$Version) { $Version = (Get-Content -Raw -LiteralPath "$src/package.json" | ConvertFrom-Json).version }
 $GoRunner = (Resolve-Path $GoRunner).Path
 $Electron = (Resolve-Path $Electron).Path
 foreach ($inputFile in @("$Electron\electron.exe", "$GoRunner\data\app.so", "$GoRunner\dsh_go.exe",
@@ -26,7 +27,8 @@ Copy-Item -LiteralPath "$src\target\release\nekotunnel.dll" -Destination "$clien
 Copy-Item -Recurse "$GoRunner\data" "$client\dsh-go"
 Copy-Item "$GoRunner\..\..\..\..\..\..\LICENSE" "$client\dsh-go\LICENSE"
 Copy-Item "$src\target\release\nekotunnel.exe" "$client\bin"
-foreach ($file in 'desktop.cjs','desktop.mjs','host.mjs','cordis.patch.yml','plugin.mjs','stdio.mjs','files-cli.mjs','window.cjs','preload.cjs','ui.js','ui.css','index.html','managed.mjs','harness.mjs','profile.cjs') {
+foreach ($file in 'desktop.cjs','desktop.mjs','host.mjs','cordis.patch.yml','plugin.mjs','stdio.mjs','files-cli.mjs','window.cjs','preload.cjs','ui.js','ui.css','index.html','managed.mjs','harness.mjs','profile.cjs',
+    'embedded.mjs','network.mjs','settings-client.js','settings.mjs','instances.mjs','lending.mjs','tools-cli.mjs') {
     Copy-Item -LiteralPath "$src\bridge\$file" -Destination "$client\bridge"
 }
 foreach ($file in 'files.mjs','events.mjs','sdk.mjs','LICENSE') { Copy-Item -LiteralPath "$src\$file" -Destination $client }

@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {randomBytes} from 'node:crypto'
 import profileModule from '../bridge/profile.cjs'
+import {configureServer,serverConfig} from '../sdk.mjs'
 const key=Buffer.alloc(32,5).toString('base64')
 const publicFields={host:'[2001:db8::5]:24116',relay:'[2001:db8::5]:24117',api:'https://api.example.org',key}
 const qr='config='+Buffer.from(JSON.stringify(publicFields)).toString('base64').replaceAll('/','_').replaceAll('+','-').split('').reverse().join('')
@@ -18,7 +19,7 @@ test('RustDesk JSON, QR, and clipboard settings recover the same public fields',
   assert.throws(()=>profileModule.decodeServer(JSON.stringify({...publicFields,key:''})))
   assert.throws(()=>profileModule.decodeServer(JSON.stringify({...publicFields,host:'bad:90000'})))
 })
-test('local CLI import preserves identity and policy, deny overrides wildcard',{skip:!process.env.NEKO_RUNTIME},t=>{
+test('local CLI import preserves identity and policy, deny overrides wildcard',{skip:!process.env.NEKO_RUNTIME},async t=>{
   const bin=process.env.NEKO_RUNTIME
   const dir=mkdtempSync(join(tmpdir(),'nt-settings-'))
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
@@ -36,6 +37,16 @@ test('local CLI import preserves identity and policy, deny overrides wildcard',{
   assert.throws(()=>cli(['allowlist','remove','123456789']))
   cli(['allowlist','disable'])
   cli(['passwd'])
+  cli(['import-server'],qr)
+  assert.equal(cli(['export-server','--qr']),qr)
+  const config={...publicFields,relay_mode:'auto',relay_protocol:'tcp',relay_rules:[
+    {relay:'one.example:21117',protocol:'ws'},
+    {relay:'two.example:21117',protocol:'wss',url:'wss://proxy.example/relay'}]}
+  const applied=await configureServer({bin,config:file},config)
+  const exported=()=>serverConfig(JSON.parse(Buffer.from(cli(['export-server']).split('').reverse().join(''),'base64url')))
+  assert.deepEqual(exported(),applied)
+  await assert.rejects(configureServer({bin,config:file},{...config,relay_protocol:'invalid'}))
+  assert.deepEqual(exported(),applied)
   cli(['import-server'],qr)
   assert.equal(cli(['export-server','--qr']),qr)
   assert.equal(cli(['info']),id)

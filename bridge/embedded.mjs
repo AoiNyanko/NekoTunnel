@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
+import { serverConfig } from './network.mjs'
 
 const single = fileURLToPath(new URL('../bin/nekotunnel.node', import.meta.url))
 const nativePath = existsSync(single) ? single :
@@ -14,9 +15,14 @@ const nativePath = existsSync(single) ? single :
 const require = createRequire(import.meta.url)
 export const hasEmbedded = () => existsSync(nativePath)
 export async function connectNative(params) {
+  const rules = params.relay_mode || params.relay_rules?.length || (params.relay_protocol && params.relay_protocol !== 'auto')
+  if (params.hostKey || rules) {
+    const caps = command({action:'capabilities'})
+    if ((params.hostKey && !caps.pin) || (rules && !caps.relay_rules)) throw Error('A newer NekoTunnel runtime is required')
+  }
   const reply = await require(nativePath).connectHarness(JSON.stringify(params))
   const result = JSON.parse(reply)
-  if (!result.ok) throw Error('Connection failed')
+  if (!result.ok) throw Object.assign(Error('Connection failed'),{code:result.code})
   return result
 }
 
@@ -40,6 +46,7 @@ export async function configuredHost() {
 }
 
 export async function provisionHost(config, server) {
+  if (typeof server !== 'string') server = JSON.stringify(serverConfig(server))
   config = resolve(config)
   const dir = dirname(config)
   await mkdir(dir, {recursive:true, mode:0o700})

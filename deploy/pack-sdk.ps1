@@ -7,9 +7,13 @@ $items = [ordered]@{
     '.' = @('package.json','sdk.mjs','files.mjs','events.mjs','LICENSE','README.md','docs/QUICKSTART.md','docs/ACCESS.md')
     bin = @('target/release/nekotunnel.exe','target/release/nekotunnel.dll','target/release/nekotunnel.dll.lib')
     include = @('include/nekotunnel.h')
-    docs = @('docs/ACCESS.md','docs/INTEGRATIONS.md','docs/NETWORK.md','docs/QUICKSTART.md')
+    docs = @('docs/ACCESS.md','docs/INTEGRATIONS.md','docs/NETWORK.md','docs/QUICKSTART.md','docs/PLUGIN.md')
     bridge = @('bridge/host.mjs','bridge/embedded.mjs','bridge/desktop.mjs','bridge/plugin.mjs','bridge/cordis.patch.yml',
+        'bridge/settings-client.js','bridge/settings.mjs','bridge/instances.mjs','bridge/lending.mjs','bridge/tools-cli.mjs','bridge/network.mjs',
         'bridge/files-cli.mjs','bridge/managed.mjs','bridge/harness.mjs','bridge/stdio.mjs')
+}
+if (Test-Path -LiteralPath "$src/target/release/nekotunnel.node") {
+    $items.bin += 'target/release/nekotunnel.node'
 }
 foreach ($group in $items.Values) {
     foreach ($file in $group) {

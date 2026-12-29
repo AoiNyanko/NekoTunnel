@@ -4,6 +4,7 @@
 从 `nekotunnel` 目录启动 PowerShell 7，确认 Git for Windows、Rust MSVC、Flutter、JDK 和 Android SDK 在当前进程可用。
 本项目最低支持 API 26。应用使用 Android SDK 36，部分 Flutter 插件还需要 SDK 34、35 和 CMake 3.22.1。交叉编译使用 NDK 28.2.13676358。
 可用 `flutter doctor -v` 核对 Flutter 实际选择的 Java。安装 Android Studio 时，Flutter 可能优先使用内置 JBR。
+KCP 的 Rust 绑定需要主机上的 `libclang.dll`。将 `LIBCLANG_PATH` 指向该 DLL 所在目录，构建脚本会为每个目标单独指定 NDK 28 的头文件。
 
 Rust 的 vendored OpenSSL 需要 Perl。Git for Windows 内置的 Perl 可能缺少模块。
 可把 CPAN 的 `Locale-Maketext-Simple`、`ExtUtils-MakeMaker`、`Pod-Usage`、`podlators`、`Pod-Simple` 和 `Pod-Escapes` 所含的纯 Perl 模块安装到单独目录，

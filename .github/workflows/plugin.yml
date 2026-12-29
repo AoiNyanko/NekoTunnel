@@ -53,8 +53,24 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --target "$TARGET"
           rustup default stable
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+      - name: Linux native build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config libclang-18-dev
+          test -f /usr/lib/llvm-18/lib/libclang.so
+          echo "LIBCLANG_PATH=/usr/lib/llvm-18/lib" >> "$GITHUB_ENV"
+      - name: Windows host libclang for KCP bindgen
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Both MSVC targets run bindgen on the x64 build host.
+          $root = Join-Path $env:RUNNER_TEMP 'libclang'
+          python -m pip install --only-binary=:all: --no-deps --target $root libclang==18.1.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $lib = Join-Path $root 'clang/native'
+          if (!(Test-Path "$lib/libclang.dll")) { throw 'Missing host libclang.dll' }
+          "LIBCLANG_PATH=$lib" >> $env:GITHUB_ENV
       - name: Build native ARM64 sodium for the MSVC cross target
         if: matrix.platform == 'windows-arm64'
         shell: pwsh
@@ -72,6 +88,7 @@ jobs:
         working-directory: nekotunnel
         shell: bash
         run: |
+          echo "VERSION=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
           cargo build --release --lib --locked --features node --target "$TARGET"
           dir="target/$TARGET/release"
           if [ "$RUNNER_OS" = Windows ]; then cp "$dir/nekotunnel.dll" "$dir/nekotunnel.node"; else cp "$dir/libnekotunnel.so" "$dir/nekotunnel.node"; fi
@@ -82,18 +99,19 @@ jobs:
         working-directory: nekotunnel
         shell: bash
         run: |
-          export NEKO_RUNTIME="$(pwd)/dist/NekoTunnel-0.1.4-$PLATFORM/bin/nekotunnel"
+          export NEKO_RUNTIME="$(pwd)/dist/NekoTunnel-$VERSION-$PLATFORM/bin/nekotunnel"
           if [ "$RUNNER_OS" = Windows ]; then export NEKO_RUNTIME="$(cygpath -w "$NEKO_RUNTIME.exe")"; fi
+          test "$("$NEKO_RUNTIME" --version)" = "nekotunnel $VERSION"
           "$NEKO_RUNTIME" --help
           node tests/embedded-smoke.mjs "dist/bundle-$PLATFORM"
-          node --test tests/settings.test.mjs tests/harness.test.mjs tests/managed.test.mjs tests/events.test.mjs
+          node --test tests/settings.test.mjs tests/harness.test.mjs tests/managed.test.mjs tests/events.test.mjs tests/instances.test.mjs tests/lending.test.mjs tests/server-settings.test.mjs
       - name: Archive
         working-directory: nekotunnel/dist
         shell: bash
         run: |
-          name="NekoTunnel-0.1.4-$PLATFORM"
+          name="NekoTunnel-$VERSION-$PLATFORM"
           npm pack "./bundle-$PLATFORM" --ignore-scripts
-          mv aoinyanko-dsh-nekotunnel-0.1.4.tgz "dsh-nekotunnel-0.1.4-$PLATFORM.tgz"
+          mv "aoinyanko-dsh-nekotunnel-$VERSION.tgz" "dsh-nekotunnel-$VERSION-$PLATFORM.tgz"
           if [ "$RUNNER_OS" = Windows ]; then 7z a -tzip "$name.zip" "$name"; else tar -czf "$name.tar.gz" "$name"; fi
       - uses: actions/upload-artifact@v4
         with:
@@ -109,7 +127,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-    concurrency: release-0.1.4
+    concurrency: publish-harness-plugin
     steps:
       - uses: actions/checkout@v4
         with:
@@ -118,20 +136,24 @@ jobs:
         with:
           path: assets
           merge-multiple: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Publish verified set
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          version=$(node -p "require('./package.json').version")
           cd assets
           for arch in x64 arm64; do
-            unzip -t "NekoTunnel-0.1.4-windows-$arch.zip" >/dev/null
-            tar -tzf "NekoTunnel-0.1.4-linux-$arch.tar.gz" >/dev/null
+            unzip -t "NekoTunnel-$version-windows-$arch.zip" >/dev/null
+            tar -tzf "NekoTunnel-$version-linux-$arch.tar.gz" >/dev/null
           done
-          for os in windows linux; do for arch in x64 arm64; do tar -tzf "dsh-nekotunnel-0.1.4-$os-$arch.tgz" >/dev/null; done; done
+          for os in windows linux; do for arch in x64 arm64; do tar -tzf "dsh-nekotunnel-$version-$os-$arch.tgz" >/dev/null; done; done
           node ../deploy/universal.mjs
           npm pack ./universal --ignore-scripts
-          mv aoinyanko-dsh-nekotunnel-0.1.4.tgz dsh-nekotunnel.tgz
+          mv "aoinyanko-dsh-nekotunnel-$version.tgz" dsh-nekotunnel.tgz
           sha256sum *.zip *.tar.gz *.tgz > SHA256SUMS
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          gh release create v0.1.4 --target "$GITHUB_SHA" --title "NekoTunnel 0.1.4 — Remembered Devices" --notes-file ../docs/RELEASE-0.1.4.md *.zip *.tar.gz *.tgz SHA256SUMS
+          gh release create "v$version" --target "$GITHUB_SHA" --title "NekoTunnel $version — Multi-Instance and Relay Controls" --notes-file "../docs/RELEASE-$version.md" *.zip *.tar.gz *.tgz SHA256SUMS

@@ -5,10 +5,15 @@ import {mkdir, readFile, rename, writeFile} from 'node:fs/promises'
 import {createRequire} from 'node:module'
 import {resolve} from 'node:path'
 import assert from 'node:assert/strict'
+const {version} = JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'))
 await mkdir('universal')
 for (const platform of ['linux','windows']) for (const arch of ['x64','arm64']) {
   const os = platform==='linux'?'linux':'win32'
-  const name = 'dsh-nekotunnel-0.1.4-'+platform+'-'+arch+'.tgz'
+  const name = 'dsh-nekotunnel-'+version+'-'+platform+'-'+arch+'.tgz'
+  const metadata = JSON.parse(execFileSync('tar',['-xOzf',name,'package/package.json'],{encoding:'utf8'}))
+  assert.equal(metadata.version,version)
+  assert.deepEqual(metadata.os,[os])
+  assert.deepEqual(metadata.cpu,[arch])
   const first = platform==='linux' && arch==='x64'
   execFileSync('tar',['-xzf',name,'-C','universal','--strip-components=1',...(first?[]:['package/bin/nekotunnel.node'])])
   const path = 'universal/bin/'+os+'-'+arch+'.node'

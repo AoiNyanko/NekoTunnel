@@ -1,4 +1,8 @@
-# NekoDesk 源码交接 · preview.3
+# NekoDesk 源码交接
+
+0.2.0 参阅[发布说明](RELEASE-0.2.0.md)、[中继策略](NETWORK.md)和[插件安装](PLUGIN.md)。[多实例候选版记录](LOCAL-020.md)及以下 preview.3 验收记录供历史对照。
+
+## preview.3
 
 **2026-12-28**　已整理三处配套源码和本地试用构建。先查[计划与验收条件](PLAN.md)，首次安装见[试用指南](QUICKSTART.md)，早期网络基准和旧版本实验保存在[历史记录](HISTORY.md)。
 

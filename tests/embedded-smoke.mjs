@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 
 const root=resolve(process.argv[2])
 const api=await import(pathToFileURL(join(root,'bridge/embedded.mjs')))
+const {invitation,parseInvite}=await import(pathToFileURL(join(root,'bridge/network.mjs')))
 const plugin=await import(pathToFileURL(join(root,'bridge/plugin.mjs')))
 const lib=createRequire(import.meta.url)(join(root,'bin/nekotunnel.node'))
 const dir=await mkdtemp(join(tmpdir(),'nt-'))
@@ -22,6 +23,17 @@ try {
   await plugin.apply({})
   const first=await api.provisionHost(config,server)
   assert.equal((await api.provisionHost(config,server)).id,first.id)
+  assert.equal(run({action:'capabilities'}).relay_rules,true)
+  const relay_rules=[{relay:'node.example:21117',protocol:'wss',url:'wss://edge.example/relay'}]
+  const profile=await api.provisionHost(join(dir,'relay.json'),{
+    host:'id.example',key:randomBytes(32).toString('base64'),relay_protocol:'tcp',relay_rules})
+  assert.equal(profile.relay_mode,'auto')
+  assert.equal(profile.relay_protocol,'tcp')
+  assert.deepEqual(profile.relay_rules,relay_rules)
+  const text=invitation({...profile,peer:profile.id})
+  assert.ok(text.startsWith('nekotunnel://pair?v=2#'))
+  assert.deepEqual(parseInvite(text).relay_rules,relay_rules)
+  assert.match(run({action:'qr',text}).qr,/^data:image\/svg\+xml;base64,/)
   assert.equal(typeof lib.connectHarness,'function')
   const password=randomBytes(20).toString('hex')
   const set=value=>run({action:'set_password',config,password:value})

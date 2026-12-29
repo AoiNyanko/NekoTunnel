@@ -1,8 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {request} from 'node:http'
-import {admitted} from '../bridge/settings.mjs'
+import {admitted,binding} from '../bridge/settings.mjs'
 import {harnessClient} from '../bridge/harness.mjs'
+
+test('new relay policy changes require startup consent, legacy defaults keep it',()=>{
+  const legacy={id:'123456',uuid:'id',server:'id:21116',key:'key',relay:'id:21117'}
+  assert.equal(binding(legacy),binding({...legacy,relay_mode:'',relay_protocol:'auto',relay_rules:[]}))
+  for(const patch of [{relay_mode:'auto'},{relay_mode:'fixed'},{relay_protocol:'ws'},{relay_rules:[{relay:'id:21117',protocol:'wss'}]}])
+    assert.notEqual(binding(legacy),binding({...legacy,...patch}))
+})
 
 test('management needs a same-origin, directly connected local owner',()=>{
   const server='http://127.0.0.1:3080',owner={principal:{kind:'owner'}}

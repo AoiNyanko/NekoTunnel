@@ -7,7 +7,6 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::TcpStream,
     time::{interval, timeout, Duration, Instant},
 };
 use uuid::Uuid;
@@ -25,6 +24,20 @@ struct Endpoint {
     port: u16,
     prefix: String,
 }
+impl Endpoint {
+    fn authority(&self, with_port: bool) -> String {
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        if with_port {
+            format!("{host}:{}", self.port)
+        } else {
+            host
+        }
+    }
+}
 
 fn resolve_endpoint(c: &Config) -> Option<Endpoint> {
     if let Some(raw) = &c.api_server {
@@ -32,7 +45,12 @@ fn resolve_endpoint(c: &Config) -> Option<Endpoint> {
         if trimmed.is_empty() {
             return None;
         }
-        return parse_url(trimmed).ok();
+        return parse_url(trimmed)
+            .ok()
+            .filter(|ep| c.protocol != "wss" || ep.https);
+    }
+    if c.protocol == "wss" {
+        return None;
     }
     // Derive `http://<host>:<port - 2>` like standard RustDesk `get_api_server`,
     // skipping loopback addresses so local unit/loopback tests stay self-contained.
@@ -172,7 +190,7 @@ fn sysinfo_payload(c: &Config, uuid_b64: &str) -> String {
     .to_string()
 }
 
-fn tls_config() -> Result<Arc<rustls::ClientConfig>> {
+pub(crate) fn tls_config() -> Result<Arc<rustls::ClientConfig>> {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
@@ -192,11 +210,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     path: &str,
     body: &str,
 ) -> Result<(u16, String)> {
-    let host_header = if (ep.https && ep.port == 443) || (!ep.https && ep.port == 80) {
-        ep.host.clone()
-    } else {
-        format!("{}:{}", ep.host, ep.port)
-    };
+    let host_header = ep.authority(ep.port != if ep.https { 443 } else { 80 });
     let req = format!(
         "POST {}{} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nUser-Agent: NekoTunnel/{}\r\n\r\n{}",
         ep.prefix,
@@ -269,10 +283,10 @@ fn decode_chunked(mut data: &[u8]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-async fn post_json(ep: &Endpoint, path: &str, body: &str) -> Result<(u16, String)> {
+async fn post_json(ep: &Endpoint, pref: &str, path: &str, body: &str) -> Result<(u16, String)> {
     timeout(REQUEST_TIMEOUT, async {
-        let addr = format!("{}:{}", ep.host, ep.port);
-        let tcp = TcpStream::connect(&addr)
+        let addr = ep.authority(true);
+        let tcp = crate::transport::first_tcp(&addr, pref)
             .await
             .with_context(|| format!("connect api {addr}"))?;
         if ep.https {
@@ -312,7 +326,7 @@ pub async fn run(c: Arc<Config>) {
                 .unwrap_or(true)
         {
             let body = sysinfo_payload(&c, &uuid_b64);
-            match post_json(&ep, "/api/sysinfo", &body).await {
+            match post_json(&ep, &c.ip_family, "/api/sysinfo", &body).await {
                 Ok((200..=299, resp)) => {
                     if resp.trim() == "SYSINFO_UPDATED" || !resp.contains("ID_NOT_FOUND") {
                         sysinfo_uploaded = true;
@@ -323,14 +337,20 @@ pub async fn run(c: Arc<Config>) {
                 }
                 Ok((code, _)) => {
                     last_sysinfo_try = Some(Instant::now());
-                    if last_err_log.map(|t| t.elapsed().as_secs() >= 300).unwrap_or(true) {
+                    if last_err_log
+                        .map(|t| t.elapsed().as_secs() >= 300)
+                        .unwrap_or(true)
+                    {
                         eprintln!("api: sysinfo HTTP {code}");
                         last_err_log = Some(Instant::now());
                     }
                 }
                 Err(e) => {
                     last_sysinfo_try = Some(Instant::now());
-                    if last_err_log.map(|t| t.elapsed().as_secs() >= 300).unwrap_or(true) {
+                    if last_err_log
+                        .map(|t| t.elapsed().as_secs() >= 300)
+                        .unwrap_or(true)
+                    {
                         eprintln!("api: sysinfo failed: {e}");
                         last_err_log = Some(Instant::now());
                     }
@@ -345,7 +365,7 @@ pub async fn run(c: Arc<Config>) {
             "modified_at": 0,
         })
         .to_string();
-        match post_json(&ep, "/api/heartbeat", &hb).await {
+        match post_json(&ep, &c.ip_family, "/api/heartbeat", &hb).await {
             Ok((200..=299, resp)) => {
                 if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&resp) {
                     if map.contains_key("sysinfo") {
@@ -355,13 +375,19 @@ pub async fn run(c: Arc<Config>) {
                 }
             }
             Ok((code, _)) => {
-                if last_err_log.map(|t| t.elapsed().as_secs() >= 300).unwrap_or(true) {
+                if last_err_log
+                    .map(|t| t.elapsed().as_secs() >= 300)
+                    .unwrap_or(true)
+                {
                     eprintln!("api: heartbeat HTTP {code}");
                     last_err_log = Some(Instant::now());
                 }
             }
             Err(e) => {
-                if last_err_log.map(|t| t.elapsed().as_secs() >= 300).unwrap_or(true) {
+                if last_err_log
+                    .map(|t| t.elapsed().as_secs() >= 300)
+                    .unwrap_or(true)
+                {
                     eprintln!("api: heartbeat failed: {e}");
                     last_err_log = Some(Instant::now());
                 }
@@ -394,7 +420,13 @@ mod tests {
                 prefix: "/sub".into(),
             }
         );
-        assert_eq!(split_host_port("help.hanahime.online:21116"), Some(("help.hanahime.online", 21116)));
-        assert_eq!(split_host_port("127.0.0.1:21116"), Some(("127.0.0.1", 21116)));
+        assert_eq!(
+            split_host_port("help.hanahime.online:21116"),
+            Some(("help.hanahime.online", 21116))
+        );
+        assert_eq!(
+            split_host_port("127.0.0.1:21116"),
+            Some(("127.0.0.1", 21116))
+        );
     }
 }

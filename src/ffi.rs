@@ -6,6 +6,7 @@ use crate::{
     network::{self, Route},
 };
 use anyhow::{anyhow, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -127,7 +128,10 @@ struct ConnectParams {
     connect_id: u64,
     identity_path: String,
     server: String,
+    #[serde(default)]
     relay: String,
+    #[serde(flatten)]
+    relay_options: crate::relay::Options,
     key: String,
     peer: String,
     password: String,
@@ -137,6 +141,33 @@ struct ConnectParams {
     route: Option<String>,
     #[serde(default)]
     service: Option<String>,
+    #[serde(default, rename = "hostKey")]
+    host_key: Option<String>,
+    #[serde(default)]
+    protocol: String,
+    #[serde(default)]
+    ip_family: String,
+    #[serde(default)]
+    wss: String,
+}
+
+#[derive(Debug)]
+struct HostKeyMismatch;
+impl std::fmt::Display for HostKeyMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("host key changed")
+    }
+}
+impl std::error::Error for HostKeyMismatch {}
+
+fn connect_error(e: anyhow::Error) -> serde_json::Value {
+    if e.is::<HostKeyMismatch>() {
+        json!({"ok":false,"error":"host key changed","code":"host_key_mismatch"})
+    } else if e.is::<identity::PasswordRejected>() {
+        json!({"ok":false,"error":"password rejected","code":"password_rejected"})
+    } else {
+        json!({"ok":false,"error":format!("{e:#}")})
+    }
 }
 
 fn parse_route(raw: Option<&str>) -> Route {
@@ -174,13 +205,7 @@ pub unsafe extern "C" fn neko_connect_bridge(params_json: *const c_char) -> *mut
     let result = read_c_str(params_json).and_then(|raw| {
         connect_bridge(serde_json::from_str(&raw).context("invalid connect params")?)
     });
-    to_c_json(result.unwrap_or_else(|e| {
-        if e.is::<identity::PasswordRejected>() {
-            json!({"ok":false,"error":"password rejected","code":"password_rejected"})
-        } else {
-            json!({"ok":false,"error":format!("{e:#}")})
-        }
-    }))
+    to_c_json(result.unwrap_or_else(connect_error))
 }
 
 fn connect_bridge(params: ConnectParams) -> Result<serde_json::Value> {
@@ -188,9 +213,11 @@ fn connect_bridge(params: ConnectParams) -> Result<serde_json::Value> {
     let (_pending, cancel) = pending_connect(params.connect_id)?;
     let _ = Config::ensure_client_identity(Path::new(&params.identity_path))?;
     let mut cfg = Config::load(Path::new(&params.identity_path))?;
-    cfg.server = params.server;
-    cfg.relay = params.relay;
-    cfg.key = params.key;
+    let profile = json!({"host":params.server,"relay":params.relay,"key":params.key,
+        "relay_mode":params.relay_options.relay_mode,"relay_protocol":params.relay_options.relay_protocol,
+        "relay_rules":params.relay_options.relay_rules,
+        "protocol":params.protocol,"ip_family":params.ip_family,"wss":params.wss});
+    cfg.import_server(&profile.to_string())?;
     let route = parse_route(params.route.as_deref());
     let service = params
         .service
@@ -203,11 +230,20 @@ fn connect_bridge(params: ConnectParams) -> Result<serde_json::Value> {
 
     let token = hbb_common::sodiumoxide::randombytes::randombytes(32);
     let encoded = hex::encode(&token);
-    let (port, path, handle) = rt.block_on(async move {
+    let (port, path, handle, host_key, family, relay_server) = rt.block_on(async move {
         let connect = async {
-            let (mut w, cert, path) = network::dial(&cfg, &params.peer, route)
-                .await
-                .context("rendezvous")?;
+            let (mut w, cert, path, relay_server) =
+                network::dial_with_relay(&cfg, &params.peer, route)
+                    .await
+                    .context("rendezvous")?;
+            let host_key = identity::host_public(&cfg, &cert, &params.peer)?;
+            if params
+                .host_key
+                .as_ref()
+                .is_some_and(|s| !s.is_empty() && *s != host_key)
+            {
+                return Err(HostKeyMismatch.into());
+            }
             timeout(
                 crate::approval::login_timeout(params.password.is_empty()),
                 identity::dial(
@@ -222,9 +258,17 @@ fn connect_bridge(params: ConnectParams) -> Result<serde_json::Value> {
             )
             .await
             .context("identity timeout")??;
-            Ok::<_, anyhow::Error>((mux::client(w)?, path))
+            let addr = w.local_addr();
+            let family = if addr.ip().is_unspecified() {
+                "unknown"
+            } else if addr.is_ipv4() {
+                "ipv4"
+            } else {
+                "ipv6"
+            };
+            Ok::<_, anyhow::Error>((mux::client(w)?, path, host_key, family, relay_server))
         };
-        let (dialer, path) = tokio::select! {
+        let (dialer, path, host_key, family, relay_server) = tokio::select! {
             biased;
             _=cancel, if params.connect_id!=0=>anyhow::bail!("connection cancelled"),
             result=connect=>result?,
@@ -269,9 +313,11 @@ fn connect_bridge(params: ConnectParams) -> Result<serde_json::Value> {
                 shutdown: Some(shutdown_tx),
             },
         );
-        Ok::<_, anyhow::Error>((port, path, handle))
+        Ok::<_, anyhow::Error>((port, path, handle, host_key, family, relay_server))
     })?;
-    Ok(json!({ "ok": true, "handle": handle, "port": port, "path": path, "token":encoded }))
+    Ok(
+        json!({ "ok": true, "handle": handle, "port": port, "path": path, "relay_server":relay_server, "token":encoded, "hostKey":host_key, "ipFamily":family }),
+    )
 }
 
 async fn authenticate_local(
@@ -364,6 +410,37 @@ fn host_command_inner(text: &str) -> Result<serde_json::Value> {
     let rt = runtime()?;
     let p: serde_json::Value = serde_json::from_str(text)?;
     let action = p["action"].as_str().context("missing host action")?;
+    if action == "capabilities" {
+        return Ok(
+            json!({"ok":true,"pin":true,"relay_rules":true,"protocols":["auto","tcp","quic","wss","kcp","webrtc"]}),
+        );
+    }
+    #[cfg(feature = "node")]
+    if action == "qr" {
+        let content = p["text"].as_str().context("missing invitation")?;
+        ensure!(
+            content.len() <= 2048
+                && (content.starts_with("nekotunnel://pair?v=1#")
+                    || content.starts_with("nekotunnel://pair?v=2#")),
+            "invalid invitation"
+        );
+        let qr = qrcode::QrCode::new(content.as_bytes())?;
+        let width = qr.width();
+        let mut path = String::new();
+        for (i, c) in qr.to_colors().iter().enumerate() {
+            if *c == qrcode::Color::Dark {
+                use std::fmt::Write;
+                write!(&mut path, "M{} {}h1v1h-1z", i % width + 4, i / width + 4)?;
+            }
+        }
+        let size = width + 8;
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="white"/><path d="{path}"/></svg>"#
+        );
+        return Ok(
+            json!({"ok":true,"qr":format!("data:image/svg+xml;base64,{}",STANDARD.encode(svg))}),
+        );
+    }
     #[cfg(feature = "node")]
     match action {
         "cancel" => {
@@ -433,8 +510,7 @@ fn host_command_inner(text: &str) -> Result<serde_json::Value> {
         cfg.store(&path)?;
         return Ok(json!({"ok":true}));
     }
-    #[cfg(feature = "node")]
-    if action == "configure" || action == "policy" {
+    if action == "configure" || (cfg!(feature = "node") && action == "policy") {
         let path = Path::new(p["config"].as_str().context("missing profile")?).canonicalize()?;
         ensure!(
             !hosts
@@ -444,6 +520,15 @@ fn host_command_inner(text: &str) -> Result<serde_json::Value> {
         );
         let mut cfg = Config::load(&path)?;
         ensure!(cfg.can_serve(), "expected a host profile");
+        if let Some(endpoint) = p["endpoint"].as_str() {
+            ensure!(
+                cfg.services
+                    .get("harness")
+                    .and_then(|s| s.strip_prefix("scoped:"))
+                    == Some(endpoint),
+                "different IPC endpoint"
+            );
+        }
         if action == "policy" {
             cfg.auth_mode = serde_json::from_value(p["mode"].clone())?;
             let ids: Vec<String> = serde_json::from_value(p["ids"].clone())?;
@@ -484,7 +569,12 @@ fn host_command_inner(text: &str) -> Result<serde_json::Value> {
         }
         if action == "prepare" {
             return Ok(
-                json!({"ok":true,"id":config.id,"endpoint":endpoint,"server":config.server}),
+                json!({"ok":true,"id":config.id,"endpoint":endpoint,"server":config.server,
+                    "hostKey":STANDARD.encode(config.pk()?.0),"server_config":config.export_server()?,
+                    "relay":config.relay,"api":config.api_server,"key":config.key,"protocol":config.protocol,
+                    "relay_mode":config.relay_options.relay_mode,"relay_protocol":config.relay_options.relay_protocol,
+                    "relay_rules":config.relay_options.relay_rules,
+                    "ip_family":config.ip_family,"wss":config.wss}),
             );
         }
         let path = path.canonicalize()?;
@@ -510,10 +600,11 @@ fn host_command_inner(text: &str) -> Result<serde_json::Value> {
         return Ok(json!({"ok":true}));
     }
     let entry = hosts.get(&handle).context("unknown host handle")?;
-    ensure!(
-        !entry.task.is_finished(),
-        "host stopped; check profile and admin socket"
-    );
+    if entry.task.is_finished() {
+        let entry = hosts.remove(&handle).context("unknown host handle")?;
+        rt.block_on(entry.task).context("host task failed")??;
+        anyhow::bail!("host stopped");
+    }
     let ready = entry.ready.load(Ordering::Acquire);
     if action == "ready" {
         return Ok(json!({"ok":true,"registered":ready}));
@@ -557,7 +648,7 @@ impl napi::Task for BridgeTask {
         let result = serde_json::from_str(&self.0)
             .context("invalid connect params")
             .and_then(connect_bridge);
-        Ok(result.unwrap_or_else(|_| json!({"ok":false})).to_string())
+        Ok(result.unwrap_or_else(connect_error).to_string())
     }
     fn resolve(&mut self, _: napi::Env, out: String) -> napi::Result<String> {
         Ok(out)

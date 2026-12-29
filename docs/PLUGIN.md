@@ -1,9 +1,21 @@
 # DeepSeek Harness host plugin
 
+## Multiple instances
+
+Install the 0.2.0 plugin on each participating Web profile and restart each profile. The matching Android test app carries its own guest adapter.
+
+* On the sharing device, open **共享本机 → 显示配对二维码**. Scan with dsh-Go or use **复制邀请链接**. The invitation includes the device ID, public keys and server endpoints. Treat it as identifying information. Passwords, session credentials and access grants are excluded. Check the key with the owner if you receive an invitation over an untrusted channel.
+* On the controller, use **粘贴邀请** or manual entry. A saved device is pinned on its first successful login. Changing its key requires a new pairing. Configure optional tools when editing the device. New connections have no borrowed tools by default.
+* Open **项目与会话** in the sidebar. Select all devices or a subset. The plus sign on a project creates a conversation on that instance. The embedded work area uses the selected Host's original Harness Web UI in an isolated origin. It needs a browser that supports partitioned cookies on loopback. **新标签打开** remains available. Closing the panel keeps the connection open. Select **断开** to end it.
+* On the recipient, open **托管工具**. Check the source fingerprint and tool before approving. A grant is tied to the provider's public key and tool description and schema. By default only sessions that the controller opens or creates are eligible. The owner can add or exclude sessions, rename, disable or remove tools. Reconnecting a removed tool requires fresh consent. The provider retains the original MCP server configuration and credentials. Tool arguments and results travel between the two devices.
+* An accepted connection has full Harness owner privileges, including settings, file and shell access. Tool scoping controls tool availability and does not sandbox the connected owner. Tunnel credentials, trusted devices and lending approvals are managed locally. Delegating connection approval does not transfer a lasting grant.
+
+For a headless Linux Web profile the local owner may use the plugin's `node bridge/tools-cli.mjs list`. Run with the same `DSH_HOME` as the profile. The private `nekotunnel` subdirectory must be mode 0700. The plugin binds a mode 0600 Unix socket there after configuration. Use `approve ID`, `disable ID`, `enable ID`, `rename ID NAME`, `remove ID`, or `allow|block|inherit ID SESSION` with the same command. No public port is needed.
+
 ## Install into the Web profile
 
 ```sh
-dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.1.4/dsh-nekotunnel.tgz
+dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.2.0/dsh-nekotunnel.tgz
 ```
 
 Alternatively, pass a local .tgz path. No npm account or install script is needed. The plugin loads a native module inside the Host and stays idle without configuration.
@@ -12,12 +24,18 @@ Restart the stock Web Host (`dsh web`) and open **Settings → Remote Connection
 
 1. Enter the trusted ID server and its public key or paste a RustDesk server export into **导入 RustDesk 配置**. Relay and API addresses are optional. Select **保存配置**. The plugin generates independent controller and Host identities.
 2. On the Host, choose **共享本机**. Optionally configure the approval method and controller ID allowlist before starting. Click **开启共享**. Startup sharing is a separate preference. Keep temporary passwords private. **A connected Harness owner can run commands and modify files.**
-3. On the controller, choose **连接远端**, enter the Host ID and either supply a password or leave it empty to request approval. Approve the controller on the Host, then choose **打开远程工作区**. Allow the new tab. The remote workspace uses a dedicated loopback origin. Its settings affect the remote Harness. Tunnel security settings remain local.
+3. On the controller, choose **连接远端**, enter the Host ID and either supply a password or leave it empty to request approval. Approve the controller on the Host, then open the remote workspace. The remote workspace uses a dedicated loopback origin. Its settings affect the remote Harness. Tunnel security settings remain local.
 4. Close the connection explicitly with **断开连接**. To stop listening, choose **停止共享**. Turn off startup sharing if the next launch should stay private. Quitting the Host stops its embedded runtime.
 
 No fork, extra CLI, npm login or manual configuration file is required for the Web profile. Tested with the official npm Web builds 0.3.0-rc.4 and 0.4.0-rc.1. The UI is currently in Chinese. A Web profile installation does not install into a separate Electron profile. Browsers must support loopback subdomains under `.localhost`.
 
 Existing 0.1.1 and 0.1.2 profiles keep their configuration and prior startup behavior. Stopping and saving a new server clears startup consent. A process launched with an explicit `NEKO_CONFIG` continues to use its externally managed configuration. Keep private profile files outside source control.
+
+## Relay settings
+
+Leave the relay blank to use the node announced by the ID server. A saved relay stays pinned until you choose automatic assignment. Expand **连接方式 → 按中继节点指定协议** to choose TCP, WS or WSS for one logical host and port. A custom WebSocket URL must reach the same relay process. Other nodes follow the default. WSS signalling uses the gateway's `/ws/id` endpoint. An HTTPS API address alone leaves the transport unchanged.
+
+Legacy single-gateway profiles keep using that gateway for both endpoints. Review the server addresses and any overrides in invitations before connecting. Long invitations can be copied as text when the QR code would be too large.
 
 ## Incoming connections and permanent passwords
 

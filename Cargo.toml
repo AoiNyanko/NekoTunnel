@@ -1,6 +1,6 @@
 [package]
 name = "nekotunnel"
-version = "0.1.4"
+version = "0.2.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 
@@ -9,13 +9,20 @@ name = "nekotunnel"
 crate-type = ["rlib", "cdylib"]
 
 [features]
-node = ["dep:napi", "dep:napi-derive"]
+node = ["dep:napi", "dep:napi-derive", "dep:qrcode"]
 
 [dependencies]
+qrcode = { version = "0.14", optional = true, default-features = false }
 napi = { version = "2.16", optional = true, default-features = false, features = ["napi6", "dyn-symbols"] }
 napi-derive = { version = "2.16", optional = true, default-features = false }
 clap = { version = "4", features = ["derive","env"] }
 hbb_common = { path = "../rustdesk/libs/hbb_common" }
+kcp-sys = { git = "https://github.com/rustdesk-org/kcp-sys", rev = "938eda3e5e9757a612385503af7a6cb1189b2cdd" }
+tokio-tungstenite = { git = "https://github.com/rustdesk-org/tokio-tungstenite", rev = "c241b11b03de4881faf1ecd2fe6e867c92f3013b", features = ["rustls-tls-webpki-roots"] }
+url = "2"
+# Pin the same ICE/IPv6 fixes as the RustDeskNeko desktop. Configure ICE per
+# connection rather than inheriting the desktop's global public STUN defaults.
+webrtc = { git = "https://github.com/rustdesk-org/webrtc", rev = "e4e17990ea8342192d7164d3a8cadc48ef083d5b" }
 base = { path = "../rustdesk/libs/base" }
 anyhow = "1"
 tokio = { version = "1", features = ["full"] }

@@ -47,6 +47,9 @@ try {
     Set-BuildVariable "AR_$name" "$bin/llvm-ar.exe"
     Set-BuildVariable "RANLIB_$name" "$bin/llvm-ranlib.exe"
     Set-BuildVariable "CFLAGS_$name" "--target=$target$ApiLevel"
+    # kcp-sys invokes host libclang. Give it the target's Android C headers,
+    # scoped to this target so bindgen on the build host still uses MSVC.
+    Set-BuildVariable "BINDGEN_EXTRA_CLANG_ARGS_$name" "--sysroot=$bin/../sysroot -I$bin/../lib/clang/19/include -I$bin/../sysroot/usr/include/$target"
     cargo build --locked --release --lib --target $target
     if ($LASTEXITCODE) { throw "Build failed for $target" }
   }
