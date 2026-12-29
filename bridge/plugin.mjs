@@ -11,6 +11,11 @@ export const name='neko-tunnel'
 export const inject=['webServer','connection','connection.authentication']
 
 export async function apply(ctx){
+  if (ctx.webServer && hasEmbedded() && !process.env.NEKO_CONFIG && !process.env.NEKO_EXTERNAL_RUNTIME &&
+      !process.env.NEKO_DESKTOP_BRIDGE && !process.env.NEKO_SERVICE) {
+    const {installSettings}=await import('./settings.mjs')
+    return installSettings(ctx)
+  }
   const config=await configuredHost()
   const service=process.env.NEKO_SERVICE??'harness'
   if(!config)return // A newly installed, unconfigured bundle remains dormant.

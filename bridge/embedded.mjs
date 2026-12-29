@@ -13,7 +13,14 @@ const nativePath = existsSync(single) ? single :
   fileURLToPath(new URL('../bin/'+process.platform+'-'+process.arch+'.node', import.meta.url))
 const require = createRequire(import.meta.url)
 export const hasEmbedded = () => existsSync(nativePath)
-function command(params) {
+export async function connectNative(params) {
+  const reply = await require(nativePath).connectHarness(JSON.stringify(params))
+  const result = JSON.parse(reply)
+  if (!result.ok) throw Error('Connection failed')
+  return result
+}
+
+export function command(params) {
   const result = JSON.parse(require(nativePath).hostCommand(JSON.stringify(params)))
   if (!result.ok) throw Error(result.error || 'Host command failed')
   return result

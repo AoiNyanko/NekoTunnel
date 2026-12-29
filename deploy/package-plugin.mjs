@@ -9,7 +9,7 @@ assert.match(platform,/^(linux|windows)-(x64|arm64)$/)
 const windows = platform.startsWith('windows')
 const arm = platform.endsWith('arm64')
 const version = JSON.parse(await readFile('package.json','utf8')).version
-assert.equal(version,'0.1.1')
+assert.equal(version,'0.1.2')
 const out = resolve('dist','NekoTunnel-'+version+'-'+platform)
 await mkdir('dist',{recursive:true})
 await mkdir(out)
@@ -17,7 +17,7 @@ for (const dir of ['bin','docs','bridge','include']) await mkdir(join(out,dir))
 const resources = [
   'README.md','LICENSE','package.json','sdk.mjs','events.mjs','files.mjs','include/nekotunnel.h',
   ...['host','embedded','harness','managed','desktop','files-cli','plugin','stdio'].map(n=>'bridge/'+n+'.mjs'),
-  'bridge/cordis.patch.yml',
+  'bridge/cordis.patch.yml','bridge/settings-client.js','bridge/settings.mjs',
   ...['ACCESS','QUICKSTART','INTEGRATIONS','NETWORK','PLUGIN'].map(n=>'docs/'+n+'.md')
 ]
 if(!windows) resources.push('deploy/host.sh')
@@ -54,7 +54,7 @@ console.log('Checked',platform,'plugin entry and native binaries')
 const pkg=resolve('dist','bundle-'+platform)
 await mkdir(pkg)
 for(const dir of ['bridge','bin'])await mkdir(join(pkg,dir))
-for(const resource of ['LICENSE','sdk.mjs','bin/nekotunnel.node','bridge/cordis.patch.yml',
+for(const resource of ['LICENSE','sdk.mjs','bin/nekotunnel.node','bridge/cordis.patch.yml','bridge/settings-client.js','bridge/settings.mjs',
     ...['embedded','harness','managed','desktop','plugin'].map(n=>'bridge/'+n+'.mjs')]){
   await copyFile(join(out,resource),join(pkg,resource))
 }
@@ -63,6 +63,6 @@ await writeFile(join(pkg,'package.json'),JSON.stringify({
   name:'@aoinyanko/dsh-nekotunnel',version,type:'module',license:'AGPL-3.0-only',
   description:'NekoTunnel for DeepSeek Harness — encrypted application sharing by RustDesk ID',
   os:[windows?'win32':'linux'],cpu:[arm?'arm64':'x64'],engines:{node:'>=22'},
-  main:'./bridge/plugin.mjs',exports:{'.':'./bridge/plugin.mjs','./package.json':'./package.json','./bridge/cordis.patch.yml':'./bridge/cordis.patch.yml'},
-  dsh:{bundle:{patch:'./bridge/cordis.patch.yml'}}
+  main:'./bridge/plugin.mjs',exports:{'.':'./bridge/plugin.mjs','./client':'./bridge/settings-client.js','./package.json':'./package.json','./bridge/cordis.patch.yml':'./bridge/cordis.patch.yml'},
+  dsh:{client:{platform:'web',inject:['@deepseek-ai/dsh-client-ui-settings']},bundle:{patch:'./bridge/cordis.patch.yml'}}
 },null,2)+'\n')

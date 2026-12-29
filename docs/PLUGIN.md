@@ -3,17 +3,21 @@
 ## Install into the Web profile
 
 ```sh
-dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.1.1/dsh-nekotunnel.tgz
+dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.1.2/dsh-nekotunnel.tgz
 ```
 
 Alternatively, pass a local .tgz path. No npm account or install script is needed. The plugin loads a native module inside the Host and stays idle without configuration.
 
-1. Use a private profile. Put a trusted RustDesk server configuration export in `$DSH_HOME/nekotunnel/server.txt` (default `~/.dsh/nekotunnel/server.txt`).
-2. Restart `dsh web`. First launch creates `nekotunnel/host.json` within that profile. Subsequent launches reuse the existing configuration. To select another scoped Host, set `NEKO_CONFIG` to its absolute configuration path.
-3. For local administration use the CLI from the full archive. Run `nekotunnel -c /absolute/path/to/host.json auth status` and `nekotunnel -c /absolute/path/to/host.json requests list`. Keep temporary passwords private. A fresh profile allows manual approval or temporary password access to Harness. **Owner access includes command execution.**
-4. Quit Harness to stop its embedded Host. Remove the plugin from the Web profile to prevent restart. An independently managed CLI remains running.
+Restart the stock Web Host (`dsh web`) and open **Settings → Remote Connection → NekoTunnel** in the local owner's browser. The existing pairing and device sections stay in place. Use a private profile on loopback. A fresh install starts with sharing off.
 
-The companion Desktop fork exposes sharing, connections and approval in Settings → Remote Connection when the Neko bridge is enabled. Sharing on startup is opt-in. Outbound connections and some management actions still use the CLI. Installing the Web bundle alone leaves Desktop's UI unchanged.
+1. Enter the trusted ID server and its public key or paste a RustDesk server export into **导入 RustDesk 配置**. Relay and API addresses are optional. Select **保存配置**. The plugin generates independent controller and Host identities.
+2. On the Host, choose **共享本机**. Optionally configure the approval method and controller ID allowlist before starting. Click **开启共享**. Startup sharing is a separate preference. Keep temporary passwords private. **A connected Harness owner can run commands and modify files.**
+3. On the controller, choose **连接远端**, enter the Host ID and either supply a password or leave it empty to request approval. Approve the controller on the Host, then choose **打开远程工作区**. Allow the new tab. The remote workspace uses a dedicated loopback origin. Its settings affect the remote Harness. Tunnel security settings remain local.
+4. Close the connection explicitly with **断开连接**. To stop listening, choose **停止共享**. Turn off startup sharing if the next launch should stay private. Quitting the Host stops its embedded runtime.
+
+No fork, extra CLI, npm login or manual configuration file is required for the Web profile. Tested with the official npm Web builds 0.3.0-rc.4 and 0.4.0-rc.1. The UI is currently in Chinese. A Web profile installation does not install into a separate Electron profile. Browsers must support loopback subdomains under `.localhost`.
+
+Existing 0.1.1 profiles keep their configuration and prior startup behavior. Stopping and saving a new server clears startup consent. A process launched with an explicit `NEKO_CONFIG` continues to use its externally managed configuration. Keep private profile files outside source control.
 
 ## Full SDK and CLI archive
 
@@ -43,7 +47,7 @@ On Windows use `bin\nekotunnel.exe` and a unique named pipe such as `scoped:\\.\
 node bridge/host.mjs /absolute/path/host.json /absolute/path/to/dsh.js
 ```
 
-On Windows use absolute Windows paths and quote them. The second path must point to the actual JavaScript CLI entry, not a shell shim. This launcher passes `bridge/cordis.patch.yml` to Harness, binds Web to loopback, and loads `bridge/plugin.mjs` in the Host process. Stop the launcher to end sharing. This is a Cordis Host plugin. The standard Harness LAN pairing panel does not manage NekoTunnel. The companion Desktop UI requires the [Neko fork](https://github.com/AoiNyanko/deepseek-harness/tree/neko-tunnel).
+On Windows use absolute Windows paths and quote them. The second path must point to the actual JavaScript CLI entry, not a shell shim. This launcher passes `bridge/cordis.patch.yml` to Harness, binds Web to loopback, and loads `bridge/plugin.mjs` in the Host process. Stop the launcher to end sharing. This is a Cordis Host plugin. The explicit-config launcher uses CLI administration. For graphics-based setup use the Web profile installation above.
 
 ## Access
 

@@ -171,93 +171,101 @@ pub unsafe extern "C" fn neko_ensure_identity(path: *const c_char) -> *mut c_cha
 /// on each loopback connection. The token never travels over the tunnel.
 #[no_mangle]
 pub unsafe extern "C" fn neko_connect_bridge(params_json: *const c_char) -> *mut c_char {
-    let result = (|| -> Result<serde_json::Value> {
-        let rt = runtime()?;
-        let raw = read_c_str(params_json)?;
-        let params: ConnectParams = serde_json::from_str(&raw).context("invalid connect params")?;
-        let (_pending, cancel) = pending_connect(params.connect_id)?;
-        let _ = Config::ensure_client_identity(Path::new(&params.identity_path))?;
-        let mut cfg = Config::load(Path::new(&params.identity_path))?;
-        cfg.server = params.server;
-        cfg.relay = params.relay;
-        cfg.key = params.key;
-        let route = parse_route(params.route.as_deref());
-        let service = params
-            .service
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "harness".to_owned());
-        anyhow::ensure!(
-            identity::valid_service(&service) && service != crate::approval::ADMIN_SERVICE,
-            "invalid or reserved bridge service"
-        );
+    let result = read_c_str(params_json).and_then(|raw| {
+        connect_bridge(serde_json::from_str(&raw).context("invalid connect params")?)
+    });
+    to_c_json(result.unwrap_or_else(|e| json!({"ok":false,"error":format!("{e:#}")})))
+}
 
-        let token = hbb_common::sodiumoxide::randombytes::randombytes(32);
-        let encoded = hex::encode(&token);
-        let (port, path, handle) = rt.block_on(async move {
-            let connect=async {
-                let (mut w, cert, path) = network::dial(&cfg, &params.peer, route)
-                    .await.context("rendezvous")?;
-                timeout(
-                    crate::approval::login_timeout(params.password.is_empty()),
-                    identity::dial(
-                        &mut w, &cfg, &params.peer, &cert, &params.password, params.otp, false,
-                    ),
-                ).await.context("identity timeout")??;
-                Ok::<_,anyhow::Error>((mux::client(w)?,path))
-            };
-            let (dialer,path)=tokio::select!{
-                biased;
-                _=cancel, if params.connect_id!=0=>anyhow::bail!("connection cancelled"),
-                result=connect=>result?,
-            };
-            let admin_dialer=dialer.clone();
-            let listener = TcpListener::bind("127.0.0.1:0").await?;
-            let port = listener.local_addr()?.port();
-            let alive = Arc::new(AtomicBool::new(true));
-            let alive_task = alive.clone();
-            let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
-            tokio::spawn(async move {
-                let mut streams=tokio::task::JoinSet::new();
-                loop {
-                    tokio::select! {
-                        _ = &mut shutdown_rx => break,
-                        _ = dialer.closed() => break,
-                        Some(_)=streams.join_next(), if !streams.is_empty()=>{},
-                        accepted = listener.accept(), if streams.len()<128 => {
-                            let Ok((mut tcp, _)) = accepted else { break; };
-                            let _ = tcp.set_nodelay(true);
-                            let tx = dialer.clone();
-                            let svc = service.clone();
-                            let token=token.clone();
-                            streams.spawn(async move {
-                                if !authenticate_local(&mut tcp,&token).await{return}
-                                if let Ok(mut stream) = mux::open(&tx, &svc).await {
-                                    let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
-                                }
-                            });
-                        }
+fn connect_bridge(params: ConnectParams) -> Result<serde_json::Value> {
+    let rt = runtime()?;
+    let (_pending, cancel) = pending_connect(params.connect_id)?;
+    let _ = Config::ensure_client_identity(Path::new(&params.identity_path))?;
+    let mut cfg = Config::load(Path::new(&params.identity_path))?;
+    cfg.server = params.server;
+    cfg.relay = params.relay;
+    cfg.key = params.key;
+    let route = parse_route(params.route.as_deref());
+    let service = params
+        .service
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "harness".to_owned());
+    anyhow::ensure!(
+        identity::valid_service(&service) && service != crate::approval::ADMIN_SERVICE,
+        "invalid or reserved bridge service"
+    );
+
+    let token = hbb_common::sodiumoxide::randombytes::randombytes(32);
+    let encoded = hex::encode(&token);
+    let (port, path, handle) = rt.block_on(async move {
+        let connect = async {
+            let (mut w, cert, path) = network::dial(&cfg, &params.peer, route)
+                .await
+                .context("rendezvous")?;
+            timeout(
+                crate::approval::login_timeout(params.password.is_empty()),
+                identity::dial(
+                    &mut w,
+                    &cfg,
+                    &params.peer,
+                    &cert,
+                    &params.password,
+                    params.otp,
+                    false,
+                ),
+            )
+            .await
+            .context("identity timeout")??;
+            Ok::<_, anyhow::Error>((mux::client(w)?, path))
+        };
+        let (dialer, path) = tokio::select! {
+            biased;
+            _=cancel, if params.connect_id!=0=>anyhow::bail!("connection cancelled"),
+            result=connect=>result?,
+        };
+        let admin_dialer = dialer.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let alive = Arc::new(AtomicBool::new(true));
+        let alive_task = alive.clone();
+        let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let mut streams = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown_rx => break,
+                    _ = dialer.closed() => break,
+                    Some(_)=streams.join_next(), if !streams.is_empty()=>{},
+                    accepted = listener.accept(), if streams.len()<128 => {
+                        let Ok((mut tcp, _)) = accepted else { break; };
+                        let _ = tcp.set_nodelay(true);
+                        let tx = dialer.clone();
+                        let svc = service.clone();
+                        let token=token.clone();
+                        streams.spawn(async move {
+                            if !authenticate_local(&mut tcp,&token).await{return}
+                            if let Ok(mut stream) = mux::open(&tx, &svc).await {
+                                let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
+                            }
+                        });
                     }
                 }
-                alive_task.store(false, Ordering::SeqCst);
-                streams.shutdown().await;
-            });
-            let handle = NEXT_HANDLE.fetch_add(1, Ordering::SeqCst);
-            handles().lock().unwrap().insert(
-                handle,
-                BridgeEntry {
-                    dialer:admin_dialer,
-                    alive,
-                    shutdown: Some(shutdown_tx),
-                },
-            );
-            Ok::<_, anyhow::Error>((port, path, handle))
-        })?;
-        Ok(json!({ "ok": true, "handle": handle, "port": port, "path": path, "token":encoded }))
-    })();
-    match result {
-        Ok(v) => to_c_json(v),
-        Err(e) => to_c_json(json!({ "ok": false, "error": format!("{e:#}") })),
-    }
+            }
+            alive_task.store(false, Ordering::SeqCst);
+            streams.shutdown().await;
+        });
+        let handle = NEXT_HANDLE.fetch_add(1, Ordering::SeqCst);
+        handles().lock().unwrap().insert(
+            handle,
+            BridgeEntry {
+                dialer: admin_dialer,
+                alive,
+                shutdown: Some(shutdown_tx),
+            },
+        );
+        Ok::<_, anyhow::Error>((port, path, handle))
+    })?;
+    Ok(json!({ "ok": true, "handle": handle, "port": port, "path": path, "token":encoded }))
 }
 
 async fn authenticate_local(
@@ -288,19 +296,21 @@ async fn loopback_requires_token_and_preserves_payload() {
 /// Returns a JSON string owned by the caller; release with neko_string_free.
 #[no_mangle]
 pub unsafe extern "C" fn neko_bridge_requests(handle: u64, request: *const c_char) -> *mut c_char {
-    let result = (|| -> Result<serde_json::Value> {
-        let cmd = serde_json::from_str(&read_c_str(request)?)?;
-        let tx = handles()
-            .lock()
-            .map_err(|_| anyhow!("bridge unavailable"))?
-            .get(&handle)
-            .filter(|entry| entry.alive.load(Ordering::SeqCst))
-            .context("bridge closed")?
-            .dialer
-            .clone();
-        runtime()?.block_on(crate::approval::remote_requests(&tx, cmd))
-    })();
+    let result = read_c_str(request).and_then(|raw| bridge_requests(handle, &raw));
     to_c_json(result.unwrap_or_else(|e| json!({"ok":false,"error":format!("{e:#}")})))
+}
+
+fn bridge_requests(handle: u64, raw: &str) -> Result<serde_json::Value> {
+    let cmd = serde_json::from_str(raw)?;
+    let tx = handles()
+        .lock()
+        .map_err(|_| anyhow!("bridge unavailable"))?
+        .get(&handle)
+        .filter(|entry| entry.alive.load(Ordering::SeqCst))
+        .context("bridge closed")?
+        .dialer
+        .clone();
+    runtime()?.block_on(crate::approval::remote_requests(&tx, cmd))
 }
 
 /// Returns `1` if the bridge session is still alive, `0` otherwise.
@@ -348,6 +358,30 @@ fn host_command_inner(text: &str) -> Result<serde_json::Value> {
     let rt = runtime()?;
     let p: serde_json::Value = serde_json::from_str(text)?;
     let action = p["action"].as_str().context("missing host action")?;
+    #[cfg(feature = "node")]
+    match action {
+        "cancel" => {
+            neko_cancel_connect(p["connect_id"].as_u64().context("missing connect id")?);
+            return Ok(json!({"ok":true}));
+        }
+        "identity" => {
+            let (id, public) = Config::ensure_client_identity(Path::new(
+                p["config"].as_str().context("missing config")?,
+            ))?;
+            return Ok(json!({"ok":true,"id":id,"public":public}));
+        }
+        "alive" | "close" | "requests" => {
+            let h = p["handle"].as_u64().context("missing bridge handle")?;
+            if action == "requests" {
+                return bridge_requests(h, &p["request"].to_string());
+            }
+            if action == "close" {
+                neko_bridge_close(h)
+            }
+            return Ok(json!({"ok":true,"alive":neko_bridge_alive(h)==1}));
+        }
+        _ => {}
+    }
     if action == "attached" {
         let file = Path::new(p["config"].as_str().context("missing profile")?);
         let active = rt
@@ -359,6 +393,33 @@ fn host_command_inner(text: &str) -> Result<serde_json::Value> {
         .get_or_init(Default::default)
         .lock()
         .map_err(|_| anyhow!("host registry unavailable"))?;
+    #[cfg(feature = "node")]
+    if action == "configure" || action == "policy" {
+        let path = Path::new(p["config"].as_str().context("missing profile")?).canonicalize()?;
+        ensure!(
+            !hosts
+                .values()
+                .any(|v| v.path == path && !v.task.is_finished()),
+            "stop sharing first"
+        );
+        let mut cfg = Config::load(&path)?;
+        ensure!(cfg.can_serve(), "expected a host profile");
+        if action == "policy" {
+            cfg.auth_mode = serde_json::from_value(p["mode"].clone())?;
+            let ids: Vec<String> = serde_json::from_value(p["ids"].clone())?;
+            ensure!(ids.len() <= 128, "too many controllers");
+            cfg.allowlist.enabled = p["enabled"].as_bool().context("missing policy")?;
+            // Never loosen an existing public-key pin when editing an ID list.
+            cfg.allowlist.ids.retain(|id, _| ids.contains(id));
+            for id in ids {
+                cfg.allowlist.ids.entry(id).or_default();
+            }
+        } else {
+            cfg.import_server(p["server_config"].as_str().context("missing server")?)?;
+        }
+        cfg.store(&path)?;
+        return Ok(json!({"ok":true}));
+    }
     if action == "prepare" || action == "start" {
         let path = Path::new(p["config"].as_str().context("missing host profile")?);
         ensure!(path.is_absolute(), "use a private absolute host path");
@@ -442,4 +503,30 @@ pub unsafe extern "C" fn neko_host_command(request: *const c_char) -> *mut c_cha
 #[napi_derive::napi]
 pub fn host_command(request: String) -> String {
     host_response(&request).to_string()
+}
+
+#[cfg(feature = "node")]
+pub struct BridgeTask(String);
+
+#[cfg(feature = "node")]
+impl napi::Task for BridgeTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<String> {
+        let result = serde_json::from_str(&self.0)
+            .context("invalid connect params")
+            .and_then(connect_bridge);
+        Ok(result.unwrap_or_else(|_| json!({"ok":false})).to_string())
+    }
+    fn resolve(&mut self, _: napi::Env, out: String) -> napi::Result<String> {
+        Ok(out)
+    }
+}
+
+// A manual approval may take minutes. Never block the Host event loop on it.
+#[cfg(feature = "node")]
+#[napi_derive::napi]
+pub fn connect_harness(request: String) -> napi::bindgen_prelude::AsyncTask<BridgeTask> {
+    napi::bindgen_prelude::AsyncTask::new(BridgeTask(request))
 }

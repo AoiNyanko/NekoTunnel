@@ -14,6 +14,10 @@ function forward({request:req, response:res, socket, head},target){
   // The browser may never request another login or open a raw API peer.
   if(target.cookie) {
     const u=new URL('http://localhost'+req.url)
+    if(!socket&&u.pathname==='/api/nekotunnel/settings'){
+      res.writeHead(403,{'Cache-Control':'no-store'}).end()
+      return
+    }
     if(u.searchParams.has('token')||u.pathname==='/api/connect')return fail()
     if(target.staticPage&&!socket&&target.staticPage(req,res,u,fail))return
   }
@@ -181,7 +185,7 @@ export async function registerHarness({ipc,launchUrl,provider}){
   }}
 }
 
-export async function harnessClient({session,service='harness',onUpgrade}){
+export async function harnessClient({session,service='harness',onUpgrade,browser}){
   // A Windows pipe cannot propagate the remote HTTP FIN as a half-close.
   // Retire free sockets before the Host HTTP server's 5s idle timeout. An
   // active request or upgraded WebSocket must never be replayed on a new pipe.
@@ -189,9 +193,24 @@ export async function harnessClient({session,service='harness',onUpgrade}){
   agent.createConnection=(_,cb)=>{session.open(service).then(s=>{cb(null,s);s.resume()},cb)}
   const secret=randomBytes(32).toString('hex')
   const name='dsh-auth-neko-'+randomBytes(10).toString('hex')
-  let authority
+  let authority,ticket
   const server=handlers(x=>{
     const h=x.request.headers
+    // A separate host-only cookie for each remote workspace. Never put an
+    // owner credential, launch ticket, or tunnel password in a URL.
+    if(browser && !x.socket && x.request.url==='/__neko/open' && h.host===authority &&
+       x.request.method==='POST' && h.origin===browser && ticket && ticket.until>Date.now() &&
+       h['content-type']==='application/x-www-form-urlencoded' && h['content-length']==='71'){
+      let body=''
+      x.request.on('data',b=>{body+=b})
+      x.request.on('end',()=>{
+        if(!ticket || Date.now()>ticket.until || body!=='ticket='+ticket.value) return x.response.writeHead(403).end()
+        ticket=undefined
+        x.response.writeHead(303,{'Set-Cookie':name+'='+secret+'; Path=/; HttpOnly; SameSite=Lax',
+          Location:'/','Referrer-Policy':'no-referrer','Cache-Control':'no-store'}).end()
+      })
+      return
+    }
     if(h.host!==authority || (h.origin && h.origin!=='http://'+authority) ||
        !h.cookie?.split(/;\s*/).includes(name+'='+secret)){
       if(x.socket)x.socket.destroy()
@@ -204,10 +223,15 @@ export async function harnessClient({session,service='harness',onUpgrade}){
   server.on('connection',s=>{downstream.add(s);s.once('close',()=>downstream.delete(s))})
   server.listen(0,'127.0.0.1')
   await once(server,'listening')
-  authority='127.0.0.1:'+server.address().port
+  authority=(browser?'nt-'+randomBytes(12).toString('hex')+'.localhost':'127.0.0.1')+':'+server.address().port
   const origin='http://'+authority
   let closed=false
   const close=()=>{if(closed)return;closed=true;for(const s of downstream)s.destroy();server.close();agent.destroy()}
   session.done?.then(close)
-  return {origin,name,secret,close}
+  function launch(){
+    if(!browser||closed)throw Error('Workspace unavailable')
+    ticket={value:randomBytes(32).toString('hex'),until:Date.now()+30000}
+    return {url:origin+'/__neko/open',ticket:ticket.value}
+  }
+  return {origin,name,secret,close,launch}
 }
