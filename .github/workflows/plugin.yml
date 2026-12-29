@@ -104,6 +104,7 @@ jobs:
           test "$("$NEKO_RUNTIME" --version)" = "nekotunnel $VERSION"
           "$NEKO_RUNTIME" --help
           node tests/embedded-smoke.mjs "dist/bundle-$PLATFORM"
+          node tests/console-smoke.mjs "dist/bundle-$PLATFORM"
           node --test tests/settings.test.mjs tests/harness.test.mjs tests/managed.test.mjs tests/events.test.mjs tests/instances.test.mjs tests/lending.test.mjs tests/server-settings.test.mjs
       - name: Archive
         working-directory: nekotunnel/dist
@@ -156,4 +157,4 @@ jobs:
           mv "aoinyanko-dsh-nekotunnel-$version.tgz" dsh-nekotunnel.tgz
           sha256sum *.zip *.tar.gz *.tgz > SHA256SUMS
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          gh release create "v$version" --target "$GITHUB_SHA" --title "NekoTunnel $version — Multi-Instance and Relay Controls" --notes-file "../docs/RELEASE-$version.md" *.zip *.tar.gz *.tgz SHA256SUMS
+          gh release create "v$version" --target "$GITHUB_SHA" --title "NekoTunnel $version — Localized Diagnostics and Recovery" --notes-file "../docs/RELEASE-$version.md" *.zip *.tar.gz *.tgz SHA256SUMS

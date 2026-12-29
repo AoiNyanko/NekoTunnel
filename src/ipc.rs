@@ -1,3 +1,4 @@
+use crate::log_locale::Message as L;
 use crate::mux::{bridge, Dialer};
 use anyhow::{ensure, Result};
 use tokio::task::JoinSet;
@@ -113,7 +114,7 @@ pub(crate) struct Cleanup(pub(crate) String);
 impl Drop for Cleanup {
     fn drop(&mut self) {
         if let Err(e) = std::fs::remove_file(&self.0) {
-            eprintln!("socket cleanup: {e}")
+            crate::diagnostics::warning!(L::Ipc, "{} ({:?})", L::Cleanup, e.kind())
         }
     }
 }
@@ -139,7 +140,7 @@ pub async fn listen(path: &str, tx: Dialer) -> Result<()> {
         };
         tokio::select! {
             s=accept, if tasks.len()<128=>{tasks.spawn(bridge(s?,tx.clone()));}
-            Some(r)=tasks.join_next(), if !tasks.is_empty()=>{ if let Err(e)=r?{eprintln!("ipc: {e:#}")} }
+            Some(r)=tasks.join_next(), if !tasks.is_empty()=>{ if let Err(e)=r?{crate::diagnostics::stream_error!(L::Forward, e)} }
             by_host=tx.closed()=>{
                 if by_host {
                     println!("CLOSED owner");

@@ -1,6 +1,7 @@
 //! Rendezvous and relay use the existing RustDesk server messages.
+use crate::log_locale::Message as L;
 use crate::{
-    common,
+    common, diagnostics,
     identity::{self, Config},
     kcp_stream::KcpStream,
     quic_stream, relay, transport,
@@ -23,6 +24,7 @@ use uuid::Uuid;
 
 const WAIT: Duration = Duration::from_secs(7);
 const DIRECT: Duration = Duration::from_secs(3);
+const INCOMING_TIMEOUT: Duration = Duration::from_secs(12);
 const VERSION: &str = "1.5.0";
 
 // Explicit opt-in. Keep addresses, identity and credentials out of diagnostics.
@@ -979,6 +981,16 @@ pub async fn listen(
     tx: tokio::sync::mpsc::Sender<(Wire, u64)>,
     ready: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<()> {
+    listen_observed(c, tx, ready, &mut diagnostics::Incident::default()).await
+}
+
+pub(crate) const REGISTRATION: L = L::Registration;
+pub(crate) async fn listen_observed(
+    c: Arc<Config>,
+    tx: tokio::sync::mpsc::Sender<(Wire, u64)>,
+    ready: Option<Arc<std::sync::atomic::AtomicBool>>,
+    registration: &mut diagnostics::Incident,
+) -> Result<()> {
     crate::server_config::validate_network(&c.ip_family, &c.protocol, &c.wss)?;
     let pk = message(R::RegisterPk(rv::RegisterPk {
         id: c.id.clone(),
@@ -1001,6 +1013,8 @@ pub async fn listen(
         response.result
     );
     let ws = matches!(&socket, Broker::Wss(_));
+    registration.recovered(REGISTRATION);
+    diagnostics::debug(REGISTRATION, if ws { L::ViaWss } else { L::ViaUdp });
     let mut c = c;
     if ws {
         Arc::make_mut(&mut c).protocol = "wss".into()
@@ -1065,10 +1079,18 @@ pub async fn listen(
                         let (c,tx)=(c.clone(),tx.clone());
                         incoming_tasks.spawn(async move{
                             let _slot=slot;
-                            match timeout(Duration::from_secs(12),incoming(&c,r)).await{
+                            let stage=match &r {
+                                R::RequestRelay(_)=>L::RelayRequest,
+                                _ if c.protocol=="wss"=>L::Wss,
+                                R::PunchHole(p) if p.force_relay=>L::Relay,
+                                R::PunchHole(p) if p.webrtc_sdp_offer.starts_with("webrtc://")=>L::Rtc,
+                                R::FetchLocalAddr(_)=>L::Lan,
+                                _=>L::Punch,
+                            };
+                            match timeout(INCOMING_TIMEOUT,incoming(&c,r)).await{
                                 Ok(Ok(w))=>{let _=tx.send((w,policy)).await;}
-                                Ok(Err(e))=>eprintln!("incoming: {e}"),
-                                _=>eprintln!("incoming timeout")
+                                Ok(Err(e))=>diagnostics::stream_error!(stage, e),
+                                Err(_)=>diagnostics::warning!(stage, "{}", L::IncomingTimeout.count(INCOMING_TIMEOUT.as_secs()))
                             }
                         });
                     }

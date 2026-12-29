@@ -10,6 +10,12 @@ import {installLending} from './lending.mjs'
 import {listenTools} from './tools-cli.mjs'
 import {attachedHost,command,configuredHost,embeddedHost,provisionHost} from './embedded.mjs'
 import {peerProvider,registerHarness} from './harness.mjs'
+import {logText} from '../sdk.mjs'
+
+function sharing(level,text){
+  const log=level==='ERROR'?console.error:console.info
+  log('[NekoTunnel] ['+level+'] '+logText('Sharing','共享','共有','공유')+' · '+text)
+}
 
 const route='/api/nekotunnel/settings'
 const local=new Set(['127.0.0.1','::1','::ffff:127.0.0.1'])
@@ -73,7 +79,11 @@ export async function installSettings(ctx){
     auto=saved===undefined || saved===binding(profile)
     if(process.platform==='linux'&&!stopTools&&!closing){
       try{stopTools=await listenTools(dir,lending)}
-      catch{console.warn('NekoTunnel local tool CLI unavailable. Use the local settings panel.')}
+      catch{console.warn('[NekoTunnel] [WARN] '+logText(
+        'Managed tools · The local CLI is unavailable. Use the settings panel to manage tools.',
+        '托管工具 · 本机管理命令不可用，仍可在设置面板管理工具',
+        '管理ツール · ローカル CLI は利用できません。設定画面からツールを管理してください。',
+        '관리 도구 · 로컬 CLI를 사용할 수 없습니다. 설정에서 도구를 관리하세요.'))}
     }
   }
   async function stop(){
@@ -91,9 +101,18 @@ export async function installSettings(ctx){
       if(!external){
         const instance=await embeddedHost({config:file,signal:lifetime.signal})
         runtime=instance
-        instance.done.then(()=>{if(instance===runtime)void stop()})
+        instance.done.then(()=>{
+          if(instance!==runtime || closing)return
+          sharing('ERROR',logText('The sharing service stopped unexpectedly. Restart it in Remote Connection settings.',
+            '本机共享服务已退出，请在「远程连接」中重新开启',
+            '共有サービスが予期せず終了しました。リモート接続設定で再開してください。',
+            '공유 서비스가 예기치 않게 종료되었습니다. 원격 연결 설정에서 다시 시작하세요.'))
+          void stop()
+        })
       }
-      console.log('READY NekoTunnel')
+      sharing('INFO',external
+        ?logText('Connected to the standalone sharing service.','已连接独立运行的共享服务','独立した共有サービスに接続しました。','독립 실행 중인 공유 서비스에 연결했습니다.')
+        :logText('This device is online and ready for connections.','本机已上线，正在等待接入','この端末はオンラインです。接続を待ち受けています。','이 기기가 온라인 상태로 연결을 기다리고 있습니다.'))
     }catch(e){await stop();throw e}
   }
   async function policy(p){
@@ -152,8 +171,14 @@ export async function installSettings(ctx){
           break
         case 'save':await save(p.server);break
         case 'policy':await policy(p);break
-        case 'start':await start();break
-        case 'stop':if(external)throw Error('Standalone');await stop();break
+        case 'start':
+          try{await start()}catch(error){if(!closing&&!bridge)reportStartup(error);throw error}
+          break
+        case 'stop':
+          if(external)throw Error('Standalone')
+          await stop()
+          sharing('INFO',logText('Stopped sharing this device.','已停止共享本机','この端末の共有を停止しました。','이 기기의 공유를 중지했습니다.'))
+          break
         case 'auto':
           if(!profile||typeof p.enabled!=='boolean'||external)throw Error('Invalid preference')
           await writeFile(pref,p.enabled?binding(profile):'off',{mode:0o600})
@@ -206,5 +231,24 @@ export async function installSettings(ctx){
       await reload()
       if(auto||external)await start()
     }
-  }catch{console.warn('NekoTunnel could not start. Check Remote Connection settings.')}
+  }catch(error){if(!closing)reportStartup(error)}
+}
+
+function reportStartup(error){
+  const problem=error?.message==='Registration timed out'
+    ?logText('ID server registration timed out. Check your network and signaling settings.',
+      'ID 服务器注册超时，请检查网络和信令设置','ID サーバーへの登録がタイムアウトしました。ネットワークとシグナリング設定を確認してください。',
+      'ID 서버 등록 시간이 초과되었습니다. 네트워크와 시그널링 설정을 확인하세요.')
+    :error?.code==='EADDRINUSE'
+    ?logText('The local endpoint is in use. Check for another running instance.',
+      '本机通信端点已被占用，请检查是否重复启动','ローカルの通信先は使用中です。別のインスタンスが起動していないか確認してください。',
+      '로컬 통신 주소가 사용 중입니다. 다른 인스턴스가 실행 중인지 확인하세요.')
+    :['EACCES','EPERM'].includes(error?.code)
+    ?logText('Cannot access the local configuration or endpoint. Check directory permissions.',
+      '无法访问本机配置或通信端点，请检查目录权限','ローカル設定または通信先にアクセスできません。ディレクトリの権限を確認してください。',
+      '로컬 설정 또는 통신 주소에 접근할 수 없습니다. 디렉터리 권한을 확인하세요.')
+    :logText('Could not start sharing. Check the server configuration in Remote Connection settings.',
+      '启动失败，请在「远程连接」中检查服务器配置','共有を開始できません。リモート接続設定でサーバーの設定を確認してください。',
+      '공유를 시작할 수 없습니다. 원격 연결 설정에서 서버 구성을 확인하세요.')
+  sharing('ERROR',problem)
 }

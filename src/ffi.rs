@@ -632,6 +632,12 @@ pub unsafe extern "C" fn neko_host_command(request: *const c_char) -> *mut c_cha
 
 #[cfg(feature = "node")]
 #[napi_derive::napi]
+pub fn log_language() -> &'static str {
+    crate::log_locale::code()
+}
+
+#[cfg(feature = "node")]
+#[napi_derive::napi]
 pub fn host_command(request: String) -> String {
     host_response(&request).to_string()
 }

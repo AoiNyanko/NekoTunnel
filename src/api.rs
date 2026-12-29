@@ -1,6 +1,10 @@
 //! Minimal RustDesk API client for `/api/sysinfo` and `/api/heartbeat` so
 //! headless NekoTunnel hosts appear online in standard RustDesk servers/APIs.
-use crate::identity::Config;
+use crate::log_locale::Message as L;
+use crate::{
+    diagnostics::{self, Incident},
+    identity::Config,
+};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
@@ -288,12 +292,15 @@ async fn post_json(ep: &Endpoint, pref: &str, path: &str, body: &str) -> Result<
         let addr = ep.authority(true);
         let tcp = crate::transport::first_tcp(&addr, pref)
             .await
-            .with_context(|| format!("connect api {addr}"))?;
+            .context("API TCP connect")?;
         if ep.https {
             let connector = tokio_rustls::TlsConnector::from(tls_config()?);
             let server_name = rustls::pki_types::ServerName::try_from(ep.host.clone())
                 .map_err(|_| anyhow!("invalid tls host {}", ep.host))?;
-            let tls = connector.connect(server_name, tcp).await?;
+            let tls = connector
+                .connect(server_name, tcp)
+                .await
+                .context("API TLS handshake")?;
             exchange(tls, ep, path, body).await
         } else {
             exchange(tcp, ep, path, body).await
@@ -315,7 +322,10 @@ pub async fn run(c: Arc<Config>) {
     let uuid_b64 = B64.encode(uuid.as_bytes());
     let mut sysinfo_uploaded = false;
     let mut last_sysinfo_try: Option<Instant> = None;
-    let mut last_err_log: Option<Instant> = None;
+    let mut sysinfo = Incident::default();
+    let mut heartbeat = Incident::default();
+    const SYSINFO: L = L::Sysinfo;
+    const HEARTBEAT: L = L::Heartbeat;
     let mut tick = interval(HEARTBEAT_INTERVAL);
 
     loop {
@@ -330,30 +340,23 @@ pub async fn run(c: Arc<Config>) {
                 Ok((200..=299, resp)) => {
                     if resp.trim() == "SYSINFO_UPDATED" || !resp.contains("ID_NOT_FOUND") {
                         sysinfo_uploaded = true;
-                        eprintln!("api: sysinfo registered ({}:{})", ep.host, ep.port);
+                        sysinfo.recovered(SYSINFO);
+                        diagnostics::debug(SYSINFO, L::Uploaded);
                     } else {
                         last_sysinfo_try = None;
+                        sysinfo.failed(SYSINFO, L::UnknownDevice);
                     }
                 }
                 Ok((code, _)) => {
                     last_sysinfo_try = Some(Instant::now());
-                    if last_err_log
-                        .map(|t| t.elapsed().as_secs() >= 300)
-                        .unwrap_or(true)
-                    {
-                        eprintln!("api: sysinfo HTTP {code}");
-                        last_err_log = Some(Instant::now());
-                    }
+                    sysinfo.failed(SYSINFO, format_args!("HTTP {code}. {}", L::Retry));
                 }
                 Err(e) => {
                     last_sysinfo_try = Some(Instant::now());
-                    if last_err_log
-                        .map(|t| t.elapsed().as_secs() >= 300)
-                        .unwrap_or(true)
-                    {
-                        eprintln!("api: sysinfo failed: {e}");
-                        last_err_log = Some(Instant::now());
-                    }
+                    sysinfo.failed(
+                        SYSINFO,
+                        format_args!("{} {}", diagnostics::reason(&e), L::Retry),
+                    );
                 }
             }
         }
@@ -367,6 +370,7 @@ pub async fn run(c: Arc<Config>) {
         .to_string();
         match post_json(&ep, &c.ip_family, "/api/heartbeat", &hb).await {
             Ok((200..=299, resp)) => {
+                heartbeat.recovered(HEARTBEAT);
                 if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&resp) {
                     if map.contains_key("sysinfo") {
                         sysinfo_uploaded = false;
@@ -375,22 +379,13 @@ pub async fn run(c: Arc<Config>) {
                 }
             }
             Ok((code, _)) => {
-                if last_err_log
-                    .map(|t| t.elapsed().as_secs() >= 300)
-                    .unwrap_or(true)
-                {
-                    eprintln!("api: heartbeat HTTP {code}");
-                    last_err_log = Some(Instant::now());
-                }
+                heartbeat.failed(HEARTBEAT, format_args!("HTTP {code}. {}", L::StatusDelayed));
             }
             Err(e) => {
-                if last_err_log
-                    .map(|t| t.elapsed().as_secs() >= 300)
-                    .unwrap_or(true)
-                {
-                    eprintln!("api: heartbeat failed: {e}");
-                    last_err_log = Some(Instant::now());
-                }
+                heartbeat.failed(
+                    HEARTBEAT,
+                    format_args!("{} {}", diagnostics::reason(&e), L::StatusDelayed),
+                );
             }
         }
     }

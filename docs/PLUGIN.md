@@ -2,7 +2,7 @@
 
 ## Multiple instances
 
-Install the 0.2.0 plugin on each participating Web profile and restart each profile. The matching Android test app carries its own guest adapter.
+Install the 0.2.1 plugin on each participating Web profile and restart each profile. The matching Android test app carries its own guest adapter.
 
 * On the sharing device, open **共享本机 → 显示配对二维码**. Scan with dsh-Go or use **复制邀请链接**. The invitation includes the device ID, public keys and server endpoints. Treat it as identifying information. Passwords, session credentials and access grants are excluded. Check the key with the owner if you receive an invitation over an untrusted channel.
 * On the controller, use **粘贴邀请** or manual entry. A saved device is pinned on its first successful login. Changing its key requires a new pairing. Configure optional tools when editing the device. New connections have no borrowed tools by default.
@@ -15,7 +15,7 @@ For a headless Linux Web profile the local owner may use the plugin's `node brid
 ## Install into the Web profile
 
 ```sh
-dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.2.0/dsh-nekotunnel.tgz
+dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.2.1/dsh-nekotunnel.tgz
 ```
 
 Alternatively, pass a local .tgz path. No npm account or install script is needed. The plugin loads a native module inside the Host and stays idle without configuration.
@@ -36,6 +36,18 @@ Existing 0.1.1 and 0.1.2 profiles keep their configuration and prior startup beh
 Leave the relay blank to use the node announced by the ID server. A saved relay stays pinned until you choose automatic assignment. Expand **连接方式 → 按中继节点指定协议** to choose TCP, WS or WSS for one logical host and port. A custom WebSocket URL must reach the same relay process. Other nodes follow the default. WSS signalling uses the gateway's `/ws/id` endpoint. An HTTPS API address alone leaves the transport unchanged.
 
 Legacy single-gateway profiles keep using that gateway for both endpoints. Review the server addresses and any overrides in invitations before connecting. Long invitations can be copied as text when the QR code would be too large.
+
+## Console diagnostics
+
+Console messages follow the Windows display language or the first nonempty Linux locale variable in `LC_ALL`, `LC_MESSAGES`, `LANG` order. English is the fallback for unsupported or missing locales, including `C`. Chinese, Japanese and Korean are also available. Regional variants use the corresponding base language.
+
+Set `NEKO_LOG_LANG` to `en`, `zh`, `ja` or `ko` before starting the host to override detection. For English in PowerShell, run `$env:NEKO_LOG_LANG='en'` before `dsh web`. Remove the override with `Remove-Item Env:NEKO_LOG_LANG` and restart the host. On Linux use `NEKO_LOG_LANG=en dsh web`. This setting only affects NekoTunnel diagnostics. Machine-readable CLI markers and protocol values remain unchanged.
+
+The Web profile prints one line when sharing starts. Look for `[NekoTunnel]`, the level and the affected component. An API heartbeat warning means the device list may be stale. A failed HBBS registration can interrupt sharing. A timeout while negotiating an incoming connection affects that attempt. Check the server settings if it persists.
+
+Repeated negotiation warnings are grouped for one minute. Registration, device reporting and API heartbeat failures have separate five-minute reminder windows and report recovery. Routine socket closures appear only in debug output.
+
+For one PowerShell session, run `$env:NEKO_DEBUG='1'` before starting `dsh web`. To return to normal, remove the variable with `Remove-Item Env:NEKO_DEBUG` and restart the Web Host. Share only the relevant NekoTunnel lines. Other components may print sign-in links or session tokens.
 
 ## Incoming connections and permanent passwords
 

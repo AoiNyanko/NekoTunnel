@@ -1,3 +1,4 @@
+use crate::log_locale::Message as L;
 use crate::{
     approval::{ApprovalHub, Controller, ADMIN_SERVICE},
     identity::{valid_service, Config},
@@ -76,7 +77,7 @@ pub fn encrypted(mut w: FramedStream) -> Result<DuplexStream> {
             Ok::<_, anyhow::Error>(())
         };
         if let Err(e) = tokio::select! {v=upload=>v, v=download=>v} {
-            eprintln!("transport: {e}")
+            crate::diagnostics::stream_error!(L::Encrypted, e)
         }
     });
     Ok(user)
@@ -134,7 +135,7 @@ pub fn client(w: FramedStream) -> Result<Dialer> {
         })
         .await;
         if let Err(e) = result {
-            eprintln!("session: {e}")
+            crate::diagnostics::stream_error!(L::Controller, e)
         }
     });
     Ok(dialer)
@@ -251,10 +252,12 @@ pub async fn serve(
     let mut tasks = JoinSet::new();
     let peer: Arc<str> = controller.key.as_str().into();
     let mut session = hub.online(controller)?;
+    crate::diagnostics::debug(L::Host, L::Established);
     loop {
         tokio::select! {
             biased;
             _=&mut session.disconnected=>{
+                crate::diagnostics::debug(L::Host, L::Disconnected);
                 tasks.shutdown().await;
                 // A single reverse open is terminal even for early v1 clients.
                 // Flushing it is best-effort; never block an owner disconnect.
@@ -270,7 +273,7 @@ pub async fn serve(
                 let Some(stream)=value else{break};
                 tasks.spawn(handle(stream?.compat(),c.clone(),peer.clone(),session.id,hub.clone()));
             }
-            Some(r)=tasks.join_next(),if !tasks.is_empty()=>{if let Err(e)=r?{eprintln!("service: {e}")}}
+            Some(r)=tasks.join_next(),if !tasks.is_empty()=>{if let Err(e)=r?{crate::diagnostics::stream_error!(L::Service, e)}}
         }
     }
     Ok(())

@@ -1,4 +1,5 @@
 //! Owner-only local management and session-scoped delegated approvals.
+use crate::log_locale::Message as L;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -78,6 +79,7 @@ impl State {
 pub struct ApprovalHub {
     host_id: String,
     mode: AuthMode,
+    embedded: bool,
     state: Mutex<State>,
 }
 
@@ -140,9 +142,13 @@ impl ApprovalHub {
         Self::with_mode(host_id, AuthMode::Both)
     }
     pub fn with_mode(host_id: String, mode: AuthMode) -> Arc<Self> {
+        Self::build(host_id, mode, false)
+    }
+    fn build(host_id: String, mode: AuthMode, embedded: bool) -> Arc<Self> {
         Arc::new(Self {
             host_id,
             mode,
+            embedded,
             state: Mutex::new(State {
                 password: generate_temp_password(),
                 devices: Default::default(),
@@ -154,7 +160,14 @@ impl ApprovalHub {
         })
     }
     pub fn for_profile(path: &Path, c: &crate::identity::Config) -> Result<Arc<Self>> {
-        let hub = Self::with_mode(c.id.clone(), c.auth_mode);
+        Self::for_runtime(path, c, false)
+    }
+    pub(crate) fn for_runtime(
+        path: &Path,
+        c: &crate::identity::Config,
+        embedded: bool,
+    ) -> Result<Arc<Self>> {
+        let hub = Self::build(c.id.clone(), c.auth_mode, embedded);
         hub.state.lock().unwrap().devices = devices::Directory::open(path, c)?;
         Ok(hub)
     }
@@ -197,7 +210,7 @@ impl ApprovalHub {
         let id = Uuid::new_v4();
         let (disconnect, disconnected) = oneshot::channel();
         if !who.client_id.is_empty() && state.devices.record(&who, false).is_err() {
-            eprintln!("Unable to save device history");
+            crate::diagnostics::warning!(L::History, "{}", L::SaveHistory);
         }
         state.sessions.insert(
             id,
@@ -250,7 +263,11 @@ impl ApprovalHub {
             );
             id
         };
-        eprintln!("APPROVAL_REQUEST id={id}");
+        if self.embedded {
+            crate::diagnostics::debug(L::Login, L::Pending);
+        } else {
+            eprintln!("APPROVAL_REQUEST id={id}");
+        }
         struct Cleanup<'a>(&'a ApprovalHub, u64);
         impl Drop for Cleanup<'_> {
             fn drop(&mut self) {

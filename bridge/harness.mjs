@@ -4,12 +4,20 @@
 import http from 'node:http'
 import {randomBytes} from 'node:crypto'
 import {once} from 'node:events'
-import {registerScoped} from '../sdk.mjs'
+import {registerScoped,logText} from '../sdk.mjs'
 import {readFile,realpath} from 'node:fs/promises'
 import {extname,resolve,sep} from 'node:path'
 
 function forward({request:req, response:res, socket, head},target){
-  const fail=(error)=>{if(process.env.NEKO_DEBUG)console.warn('proxy failed',error?.code??error?.message??'denied');if(socket) socket.destroy();else if(res.headersSent)res.destroy();else res.writeHead(502).end()}
+  const fail=error=>{
+    if(['1','true'].includes(process.env.NEKO_DEBUG)){
+      const code=['ECONNREFUSED','ECONNRESET','ETIMEDOUT','EPIPE'].includes(error?.code)?' ('+error.code+')':''
+      console.warn('[NekoTunnel] [DEBUG] '+logText(
+        'Workspace proxy · The request did not complete.','工作区转发 · 请求未完成',
+        'ワークスペース転送 · リクエストが完了しませんでした。','작업 공간 프록시 · 요청이 완료되지 않았습니다.')+code)
+    }
+    if(socket) socket.destroy();else if(res.headersSent)res.destroy();else res.writeHead(502).end()
+  }
   if(!/^\/(?!\/)/.test(req.url) || req.method==='CONNECT') return fail()
   // The browser may never request another login or open a raw API peer.
   if(target.cookie) {

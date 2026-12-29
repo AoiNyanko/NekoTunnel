@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises'
 import {existsSync} from 'node:fs'
 import {registerHarness,peerProvider} from './harness.mjs'
 import {embeddedHost,configuredHost,attachedHost,hasEmbedded} from './embedded.mjs'
-import {serve} from '../sdk.mjs'
+import {serve,logText} from '../sdk.mjs'
 import {existingHost} from './desktop.mjs'
 
 export const name='neko-tunnel'
@@ -37,14 +37,22 @@ export async function apply(ctx){
     // the trusted main process, and stopping it must leave this Host running.
     if(!process.env.NEKO_EXTERNAL_RUNTIME&&!process.env.NEKO_DESKTOP_BRIDGE&&
        !(hasEmbedded()?attachedHost(config):await existingHost(config))){
-      runtime=hasEmbedded()?await embeddedHost({config}):await serve({config,onStatus:line=>console.error('[NekoTunnel]',line)})
+      runtime=hasEmbedded()?await embeddedHost({config}):await serve({config,onStatus:line=>{
+        // Never forward raw child errors, approval identifiers or launch URLs.
+        if(/^\[NekoTunnel\] \[(INFO|WARN|ERROR|DEBUG)\] /.test(line))console.error(line)
+      }})
       runtime.done.then(()=>{if(!stopped){console.error('[NekoTunnel] runtime stopped');void close()}})
     }
     ctx.effect(()=>close,'NekoTunnel: stop local bridge')
+    // bridge/host.mjs consumes these exact startup and shutdown markers.
     console.log('READY NekoTunnel')
   }catch(error){
     await close()
-    console.error('[NekoTunnel] failed:',error.code??error.name)
+    console.error('[NekoTunnel] failed:',logText(
+      'Could not start sharing. Check the device configuration and local endpoint.',
+      '无法启动共享，请检查设备配置和本机通信端点',
+      '共有を開始できません。端末設定とローカルの通信先を確認してください。',
+      '공유를 시작할 수 없습니다. 기기 설정과 로컬 통신 주소를 확인하세요.'))
     throw error
   }
 }

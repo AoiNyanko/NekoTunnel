@@ -9,10 +9,41 @@ import {existsSync} from 'node:fs'
 import {once} from 'node:events'
 import {randomUUID} from 'node:crypto'
 import {createInterface} from 'node:readline'
+import {createRequire} from 'node:module'
 import {serverConfig} from './bridge/network.mjs'
 export {serverConfig,invitation,parseInvite} from './bridge/network.mjs'
 
 const windows = process.platform === 'win32'
+export function nativeAddonPath(){
+  const single=fileURLToPath(new URL('./bin/nekotunnel.node',import.meta.url))
+  return existsSync(single)?single:fileURLToPath(new URL('./bin/'+process.platform+'-'+process.arch+'.node',import.meta.url))
+}
+
+// The embedded Host owns locale selection. Standalone JS and Android guests
+// can run without a Node addon, so keep a locale fallback for those profiles.
+function detectLogLanguage(){
+  const addon=nativeAddonPath()
+  if(existsSync(addon)){
+    try{
+      const language=createRequire(import.meta.url)(addon).logLanguage?.()
+      if(language)return language
+    }catch{} // A broken binding must not prevent the startup diagnostic.
+  }
+  const env=process.env
+  const tag=env.NEKO_LOG_LANG?.trim() || (windows ? Intl.DateTimeFormat().resolvedOptions().locale :
+    [env.LC_ALL,env.LC_MESSAGES,env.LANG].find(value=>value?.trim()))
+  return tag?.trim().split(/[-_.@:]/,1)[0].toLowerCase() || 'en'
+}
+let language
+export function logText(en,zh,ja,ko){
+  language??=detectLogLanguage()
+  switch(language){
+    case 'zh':return zh
+    case 'ja':return ja
+    case 'ko':return ko
+    default:return en
+  }
+}
 const basename = windows ? 'nekotunnel.exe' : 'nekotunnel'
 export function runtimePath() {
   if (process.env.NEKO_RUNTIME) return process.env.NEKO_RUNTIME

@@ -1,6 +1,8 @@
 pub mod api;
 pub mod approval;
 mod common;
+mod log_locale;
+mod diagnostics;
 pub mod ffi;
 pub mod host;
 pub mod identity;

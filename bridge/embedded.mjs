@@ -5,13 +5,11 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
-import { fileURLToPath } from 'node:url'
+import { nativeAddonPath } from '../sdk.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { serverConfig } from './network.mjs'
 
-const single = fileURLToPath(new URL('../bin/nekotunnel.node', import.meta.url))
-const nativePath = existsSync(single) ? single :
-  fileURLToPath(new URL('../bin/'+process.platform+'-'+process.arch+'.node', import.meta.url))
+const nativePath = nativeAddonPath()
 const require = createRequire(import.meta.url)
 export const hasEmbedded = () => existsSync(nativePath)
 export async function connectNative(params) {

@@ -3,6 +3,7 @@
 import {createHash,randomUUID} from 'node:crypto'
 import {mkdir,readFile,rename,unlink,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
+import {logText} from '../sdk.mjs'
 
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const reject=()=>{throw Error('Unavailable tool or invalid request')}
@@ -115,7 +116,11 @@ export async function installLending(ctx,dir){
           }
         })
         bindings.set(key,b)
-      }catch{ctx.logger?.warn?.('NekoTunnel tool schema rejected')}
+      }catch{ctx.logger?.warn?.('[NekoTunnel] [WARN] '+logText(
+        'Managed tools · Skipped registration because the tool definition failed validation.',
+        '托管工具 · 工具定义未通过校验，已跳过注册',
+        '管理ツール · ツール定義の検証に失敗したため、登録をスキップしました。',
+        '관리 도구 · 도구 정의가 검증을 통과하지 못해 등록을 건너뛰었습니다.'))}
     }
     for(const peer of active.values())for(const c of peer.calls.values())
       if(bindings.get(c.ref+':'+c.sessionId)?.peer!==peer)endCall(c,c.sent?'revoked_result_unknown':'revoked')
