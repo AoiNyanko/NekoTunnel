@@ -131,6 +131,8 @@ export async function installSettings(ctx){
   }
   async function perform(p,origin){
     if(closing)throw Error('Closed')
+    // The shell poll needs neither the temporary password nor server settings.
+    if(p.action==='notices')return {pending:runtime?.admin({cmd:'list'}).pending??[]}
     if(p.action==='status')return status()
     if(p.action==='connect')return connect(p,origin)
     if(p.action==='close'){disconnect();return {ok:true}}
@@ -141,6 +143,10 @@ export async function installSettings(ctx){
     busy=true
     try{
       switch(p.action){
+        case 'set_password':case 'clear_password':
+          if(!profile||external||(!runtime&&attachedHost(file)))throw Error('External Host')
+          command({action:p.action,config:file,password:p.password})
+          break
         case 'save':await save(p.server);break
         case 'policy':await policy(p);break
         case 'start':await start();break

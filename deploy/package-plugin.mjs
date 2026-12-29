@@ -9,7 +9,7 @@ assert.match(platform,/^(linux|windows)-(x64|arm64)$/)
 const windows = platform.startsWith('windows')
 const arm = platform.endsWith('arm64')
 const version = JSON.parse(await readFile('package.json','utf8')).version
-assert.equal(version,'0.1.2')
+assert.equal(version,'0.1.3')
 const out = resolve('dist','NekoTunnel-'+version+'-'+platform)
 await mkdir('dist',{recursive:true})
 await mkdir(out)

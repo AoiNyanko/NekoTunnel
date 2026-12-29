@@ -60,6 +60,31 @@ window.__ModuleLoader__.load({
           hint('白名单是额外限制。请填写主控 ID，连接时仍需通过验证。'),
           row(button('保存接入设置',()=>run('policy',{mode,enabled,ids:list}),busy||!changed||(enabled&&!list.length)))))
     }
+    function PermanentPassword({busy,run,sharing,mode}){
+      const [password,P]=useState(''),[repeat,R]=useState(''),[message,M]=useState('')
+      const valid=/^[^\x00-\x1f\x7f-\x9f]{12,128}$/u.test(password)&&password.trim()===password
+      const reset=()=>{P('');R('');M('')}
+      async function change(clear){
+        const warning=sharing?'这会断开当前接入本机的设备。':''
+        if((clear||sharing)&&!window.confirm((clear?'清除固定密码？':'更改固定密码？')+warning))return
+        const result=clear?run('clear_password'):run('set_password',{password})
+        reset()
+        if(await result)M(clear?'已清除固定密码。':'固定密码已保存，重启后仍然有效。')
+      }
+      return h('details',{onToggle:e=>{if(!e.currentTarget.open)reset()}},
+        h('summary',null,'固定密码'),
+        h('div',{className:'nt-pane'},
+          hint(mode==='approve'?'当前为仅机主批准。切换到允许密码的接入方式后，固定密码才可使用。':
+            '固定密码与临时密码都可以登录。固定密码不会随临时密码轮换。'),
+          h('div',{className:'nt-grid'},
+            field('新固定密码',password,v=>{P(v);M('')},{type:'password',autoComplete:'new-password',placeholder:'12 至 128 个字符'}),
+            field('再次输入',repeat,R,{type:'password',autoComplete:'new-password'})),
+          password&&!valid&&hint('请输入 12 至 128 个字符，首尾不要留空格。'),
+          repeat&&repeat!==password&&hint('两次输入不一致。'),
+          row(button('保存固定密码',()=>change(false),busy||!valid||password!==repeat,true),
+            button('清除固定密码',()=>change(true),busy)),
+          message&&h('p',{role:'status'},message)))
+    }
     function Share({data:d,busy,run}){
       const [show,S]=useState(false)
       return h('div',{className:'nt-pane'},
@@ -72,6 +97,7 @@ window.__ModuleLoader__.load({
         !d.sharing&&!d.external&&h(Policy,{profile:d.profile,busy,run}),
         d.sharing&&d.password&&row('临时密码',h('code',null,show?d.password:'••••••••'),
           button(show?'隐藏':'显示',()=>S(!show)),button('换一换',()=>run('refresh_password'),busy)),
+        !d.external&&h(PermanentPassword,{busy,run,sharing:d.sharing,mode:d.profile.mode}),
         ...approvals(d.pending,run,busy),
         ...(d.sessions||[]).map(x=>h('div',{key:x.session,className:'nt-entry'},
           h('strong',null,'在线设备 · '+(x.client_id||'未知 ID')),h('code',null,x.key),
@@ -116,6 +142,49 @@ window.__ModuleLoader__.load({
         row(button('连接设备',()=>{run('connect',{peer:id.trim(),password,otp,route});P('');O('')},
           busy||!id.trim(),true)))
     }
+    // The shell remains mounted when the settings dialog is closed. Do not
+    // fetch Host credentials here or request OS notification permissions.
+    function ApprovalNotice(){
+      const [items,set]=useState([]),[working,W]=useState(false),[failure,F]=useState(null)
+      const seq=useRef(0)
+      async function refresh(){
+        const n=++seq.current
+        if(document.hidden){set([]);return}
+        try{
+          const {pending}=await call('notices')
+          if(n===seq.current)set(pending)
+        }catch{if(n===seq.current)set([])}
+      }
+      useEffect(()=>{
+        if(!['localhost','127.0.0.1'].includes(location.hostname))return
+        let timer
+        const poll=async()=>{
+          clearTimeout(timer)
+          if(document.hidden){seq.current++;set([]);return}
+          timer=setTimeout(poll,2000)
+          await refresh()
+        }
+        poll()
+        document.addEventListener('visibilitychange',poll)
+        return ()=>{seq.current++;clearTimeout(timer);document.removeEventListener('visibilitychange',poll)}
+      },[])
+      const item=items[0]
+      if(!item)return null
+      async function decide(action){
+        W(true);F(null)
+        try{await call(action,{id:item.id})}
+        catch{F(item.id)}
+        finally{await refresh();W(false)}
+      }
+      return h('aside',{key:item.id,className:'nt-config nt-notice',role:'region','aria-label':'NekoTunnel 接入申请'},
+        row(h('h3',{role:'alert'},'NekoTunnel · 接入申请'+(items.length>1?' ('+items.length+')':'')),
+          h('span',null,Math.max(0,60-item.age_secs)+' 秒')),
+        h('strong',null,'主控 ID · '+(item.client_id||'未知')),
+        hint('同意后，该设备能操作本机 Harness、修改文件和执行命令。'),
+        h('details',null,h('summary',null,'核对设备公钥'),h('code',null,item.key)),
+        failure===item.id&&hint('操作未确认，请核对申请状态。'),
+        row(button('拒绝',()=>decide('deny'),working),button('同意此次接入',()=>decide('approve'),working,true)))
+    }
     function Panel(){
       const [data,D]=useState(null),[tab,T]=useState('connect'),[busy,B]=useState(false),[error,E]=useState('')
       const life=useRef(0),seq=useRef(0)
@@ -138,6 +207,7 @@ window.__ModuleLoader__.load({
         try{
           await call(action,args)
           if(action==='save')T('connect')
+          return true
         }catch{
           E(action==='save'?'保存失败，请检查服务器地址和公钥，并确认已停止共享。':
             action==='connect'?'连接未完成，请核对设备 ID、密码和审批结果。':
@@ -158,6 +228,7 @@ window.__ModuleLoader__.load({
     return {inject:['slots'],apply(ctx){
       const slot=window.dshDesktop?'settings.section':'settings.remoteConnection.extensions'
       ctx.slots.inject(slot,()=>ctx.slots.register({name:slot,id:'nekotunnel',order:30,label:()=>'NekoTunnel'},Panel))
+      ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'nekotunnel-approval'},ApprovalNotice))
     }}
   },
   meta:()=>({stylesheets:{'settings.css':{text:()=>`
@@ -177,5 +248,9 @@ window.__ModuleLoader__.load({
     .nt-config code{overflow-wrap:anywhere;font-size:14px}.nt-config .nt-live{color:#188457}
     .nt-config p{margin:0;line-height:1.6}.nt-config>p{margin-top:10px}.nt-config .nt-hint{opacity:.76;font-size:13px}
     .nt-config [role=alert]{color:#cc493b}
+    .nt-config.nt-notice{position:fixed;left:18px;bottom:18px;z-index:1000;pointer-events:auto;box-sizing:border-box;width:min(356px,calc(100vw - 36px));max-height:calc(100dvh - 36px);overflow:auto;display:grid;gap:10px;padding:18px;background:Canvas;color:CanvasText;color-scheme:light dark;border:1px solid #8885;border-radius:16px;box-shadow:0 6px 30px #0003}
+    .nt-notice h3[role=alert]{color:inherit;font-size:15px}
+    .nt-notice .nt-row:last-child{justify-content:flex-end}
+    .nt-notice code{display:block;margin-top:6px;font-size:12px}
   `}}})
 })

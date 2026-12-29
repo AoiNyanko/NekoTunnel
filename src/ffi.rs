@@ -394,6 +394,27 @@ fn host_command_inner(text: &str) -> Result<serde_json::Value> {
         .lock()
         .map_err(|_| anyhow!("host registry unavailable"))?;
     #[cfg(feature = "node")]
+    if matches!(action, "set_password" | "clear_password") {
+        let path = Path::new(p["config"].as_str().context("missing profile")?).canonicalize()?;
+        let mut cfg = Config::load(&path)?;
+        if action == "set_password" {
+            let password = p["password"].as_str().context("missing password")?;
+            ensure!(
+                (12..=128).contains(&password.chars().count())
+                    && password.trim() == password
+                    && !password.chars().any(char::is_control),
+                "invalid password"
+            );
+            cfg.set_password(password)?;
+        } else {
+            // A Host needs a verifier even when only temporary passwords are used.
+            // Replace the old verifier with an unretained random secret, as in prepare_harness.
+            cfg.set_password(&uuid::Uuid::new_v4().to_string())?;
+        }
+        cfg.store(&path)?;
+        return Ok(json!({"ok":true}));
+    }
+    #[cfg(feature = "node")]
     if action == "configure" || action == "policy" {
         let path = Path::new(p["config"].as_str().context("missing profile")?).canonicalize()?;
         ensure!(

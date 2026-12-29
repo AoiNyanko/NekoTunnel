@@ -3,7 +3,7 @@
 ## Install into the Web profile
 
 ```sh
-dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.1.2/dsh-nekotunnel.tgz
+dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.1.3/dsh-nekotunnel.tgz
 ```
 
 Alternatively, pass a local .tgz path. No npm account or install script is needed. The plugin loads a native module inside the Host and stays idle without configuration.
@@ -17,7 +17,13 @@ Restart the stock Web Host (`dsh web`) and open **Settings → Remote Connection
 
 No fork, extra CLI, npm login or manual configuration file is required for the Web profile. Tested with the official npm Web builds 0.3.0-rc.4 and 0.4.0-rc.1. The UI is currently in Chinese. A Web profile installation does not install into a separate Electron profile. Browsers must support loopback subdomains under `.localhost`.
 
-Existing 0.1.1 profiles keep their configuration and prior startup behavior. Stopping and saving a new server clears startup consent. A process launched with an explicit `NEKO_CONFIG` continues to use its externally managed configuration. Keep private profile files outside source control.
+Existing 0.1.1 and 0.1.2 profiles keep their configuration and prior startup behavior. Stopping and saving a new server clears startup consent. A process launched with an explicit `NEKO_CONFIG` continues to use its externally managed configuration. Keep private profile files outside source control.
+
+## Incoming connections and permanent passwords
+
+For manual approval, select **密码或机主批准** or **仅机主批准** under **共享本机 → 接入方式与 ID 白名单** before starting sharing. Leave the controller's password field empty. On the Host, keep the local Web app open. A lower-left card shows the requesting controller and the remaining time, even with Settings closed. Check the ID and expand the device key before approving. Requests expire after 60 seconds. Hidden tabs check again when visible. No OS notification permission is required. Delegated controllers can still review requests in their connection panel.
+
+In **共享本机 → 固定密码**, enter the same 12–128 character password twice and save. Use a unique password without leading or trailing whitespace. The Host stores a salted verifier. Existing inbound connections close when credentials change. Clearing the permanent password replaces its verifier and leaves the temporary-password mechanism intact. Temporary password rotation does not invalidate a permanent password. Approval-only mode ignores both password types.
 
 ## Full SDK and CLI archive
 
