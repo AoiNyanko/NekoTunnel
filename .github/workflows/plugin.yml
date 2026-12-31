@@ -157,4 +157,4 @@ jobs:
           mv "aoinyanko-dsh-nekotunnel-$version.tgz" dsh-nekotunnel.tgz
           sha256sum *.zip *.tar.gz *.tgz > SHA256SUMS
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          gh release create "v$version" --target "$GITHUB_SHA" --title "NekoTunnel $version — Workspace Preview Fixes" --notes-file "../docs/RELEASE-$version.md" *.zip *.tar.gz *.tgz SHA256SUMS
+          gh release create "v$version" --target "$GITHUB_SHA" --title "NekoTunnel $version — Duplex Tool Sharing" --notes-file "../docs/RELEASE-$version.md" *.zip *.tar.gz *.tgz SHA256SUMS

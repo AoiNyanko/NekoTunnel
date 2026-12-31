@@ -2,7 +2,7 @@
 
 ## Multiple instances
 
-Install the 0.2.4 plugin on each participating Web profile and restart each profile. The Android Debug build with the 0.2.3 guest adapter remains compatible.
+Install the 0.2.5 plugin on each participating Web profile and restart each profile. The Android Debug build with the 0.2.3 guest adapter remains compatible.
 
 **只读历史** means the browser can read the controller's stream, but cannot reach the separate workspace listener. In that mode the device index hides native workspace and new-session actions. Select **刷新** to check again after restoring access.
 
@@ -21,6 +21,8 @@ Classic authentication requires a password and cannot verify TOTP or pinned cont
 * On the sharing device, open **共享本机 → 显示配对二维码**. Scan with dsh-Go or use **复制邀请链接**. The invitation includes the device ID, public keys and server endpoints. Treat it as identifying information. Passwords, session credentials and access grants are excluded. Check the key with the owner if you receive an invitation over an untrusted channel.
 * On the controller, use **粘贴邀请** or manual entry. A saved device is pinned on its first successful login. Changing its key requires a new pairing. Configure optional tools when editing the device. New connections have no borrowed tools by default.
 * Open **项目与会话** in the sidebar. Use **会话来源** to select all sources, local only, all remotes or one device. Search titles and filter archived sessions independently of the selected conversation. The plus sign on a project creates a conversation on that instance. The embedded work area uses the selected Host's original Harness Web UI in an isolated origin. It needs a browser that supports partitioned cookies on loopback. **新标签打开** remains available. Closing the panel keeps the connection open. Select **断开** to end it.
+* Upgrade the receiving plugin first. New controllers use a separate bidirectional MUX stream within the authenticated `harness` service. No extra port or grant is required. The Host still accepts older polling clients. Local MCP discovery and execution stay on the lending device.
+* If only the tool stream fails, the controller reoffers the selected tools on the current connection. Pending confirmations are cancelled. A lost result may mean that the action already ran. Check the device before retrying. Stopping sharing withdraws the offer. Removing a grant prevents automatic restoration. Device disconnection and revocation still apply to the entire tunnel.
 * On the recipient, open **托管工具**. Check the source fingerprint and tool before approving. A grant is tied to the provider's public key and tool description and schema. By default only sessions that the controller opens or creates are eligible. The owner can add or exclude sessions, rename, disable or remove tools. Reconnecting a removed tool requires fresh consent. The provider retains the original MCP server configuration and credentials. Tool arguments and results travel between the two devices.
 * An accepted connection has full Harness owner privileges, including settings, file and shell access. Tool scoping controls tool availability and does not sandbox the connected owner. Tunnel credentials, trusted devices and lending approvals are managed locally. Delegating connection approval does not transfer a lasting grant.
 
@@ -29,7 +31,7 @@ For a headless Linux Web profile the local owner may use the plugin's `node brid
 ## Install into the Web profile
 
 ```sh
-dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.2.4/dsh-nekotunnel.tgz
+dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.2.5/dsh-nekotunnel.tgz
 ```
 
 Alternatively, pass a local .tgz path. No npm account or install script is needed. The plugin loads a native module inside the Host and stays idle without configuration.

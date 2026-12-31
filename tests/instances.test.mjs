@@ -1,4 +1,7 @@
 import test from 'node:test'
+import {createInterface} from 'node:readline'
+import {createServer} from 'node:net'
+import {once} from 'node:events'
 import assert from 'node:assert/strict'
 import {mkdtemp,readFile,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
@@ -128,4 +131,39 @@ test('two connections route independently, never persist passwords and reject ke
   assert.equal(d.status().remote.id,b.id)
   await assert.rejects(d.perform({...device,action:'connect',hostKey:key(3)}),{code:'host_key_mismatch'})
   assert.equal(opened.length,2)
+})
+
+test('Harness lends through a token-bound stream and stops without closing chat',{timeout:8000},async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'nt-provider-'))
+  const token=Buffer.alloc(32,42)
+  const server=createServer()
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  const tool={id:'mcp__clock',name:'Clock',inputSchema:{type:'object'}}
+  let count=0,closed=false
+  const d=await directory({dir,client:join(dir,'client'),
+    lending:{tools:()=>[tool],execute:async()=>++count},
+    connect:async()=>({hostKey:device.hostKey,handle:1,port:server.address().port,token:token.toString('hex')}),
+    createWeb:async()=>({close(){closed=true}}),run:()=>({alive:true})})
+  t.after(async()=>{await d.close();server.close();await rm(dir,{recursive:true,force:true})})
+  const connection=once(server,'connection')
+  const {id}=await d.perform({...device,action:'connect',lend:[tool.id]})
+  const [socket]=await connection
+  t.after(()=>socket.destroy())
+  const lines=createInterface({input:socket})[Symbol.asyncIterator]()
+  const line=async()=>(await lines.next()).value
+  assert.equal(await line(),token.toString()+'\0NTL1')
+  assert.equal(JSON.parse(await line()).type,'offer')
+  await d.perform({action:'scope',id,generation:d.status().remote.generation,sessionId:'chat'})
+  assert.deepEqual(JSON.parse(await line()),{type:'scope',sessions:['chat']})
+  const send=frame=>socket.write(JSON.stringify(frame)+'\n')
+  send({type:'status',offers:[{id:tool.id,state:'ready'}]})
+  const call={type:'call',id:'test',tool:tool.id,sessionId:'chat',args:{}}
+  send(call)
+  send(call)
+  assert.deepEqual(JSON.parse(await line()),{type:'result',id:call.id,value:1})
+  await d.perform({...device,action:'favorite',lend:[]})
+  assert.equal(JSON.parse(await line()).type,'stop')
+  assert.equal(count,1)
+  assert.equal(closed,false)
 })

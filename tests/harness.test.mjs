@@ -54,7 +54,7 @@ async function fixture(t){
     }
   }
   const origins=[]
-  const provider=peerProvider(ctx,{webRoot:root,onPrompt:(peer,request)=>origins.push([peer.id,request.requestId])})
+  const provider=peerProvider(ctx,{webRoot:root,onLend:(_peer,socket)=>socket.destroy(),onPrompt:(peer,request)=>origins.push([peer.id,request.requestId])})
   const service=await registerHarness({ipc:'scoped:'+endpoint,provider})
   const clients=[]
   t.after(async()=>{
@@ -86,6 +86,23 @@ async function fixture(t){
   }
   return {client,created,calls,origins,opens:()=>opens,authenticate:h=>auth.authenticate({headers:h})}
 }
+
+test('tool stream replaces only its own binding and rejects stale results',{timeout:8000},async t=>{
+  const {checkLending}=await import('./loan-stream.mjs')
+  const root=await mkdtemp(join(tmpdir(),'nt-loan-'))
+  t.after(()=>rm(root,{recursive:true,force:true}))
+  const ipc=process.platform==='win32'?'\\\\.\\pipe\\neko-'+randomUUID():join(root,'sock')
+  const context='NEKO/1 '+randomUUID()+' '+randomBytes(32).toString('base64')+'\n'
+  const link={async open(){
+    const s=createConnection(ipc)
+    const reply=once(s,'data')
+    s.write(context)
+    assert.equal(String((await reply)[0]),'OK\n')
+    s.pause()
+    return s
+  }}
+  await checkLending({link,ipc,root})
+})
 
 test('prompt attribution comes from the tunnel peer',async t=>{
   const fx=await fixture(t)

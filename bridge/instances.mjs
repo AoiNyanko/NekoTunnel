@@ -5,6 +5,7 @@ import {join} from 'node:path'
 import {createConnection} from 'node:net'
 import {once} from 'node:events'
 import {setTimeout as wait} from 'node:timers/promises'
+import {loanFrames,loanHello,writeLoan} from './lending.mjs'
 import {harnessClient} from './harness.mjs'
 import {command,connectNative} from './embedded.mjs'
 import {followHistory,olderHistory} from './history.mjs'
@@ -124,7 +125,9 @@ export async function directory({dir,client,lending,connect=connectNative,create
       e.abort.signal.throwIfAborted()
       valid(native.hostKey&&(!f.hostKey||f.hostKey===native.hostKey))
       f.hostKey=publicKey(native.hostKey)
-      const web=await createWeb({session:sessionFor(native),browser})
+      const session=sessionFor(native)
+      e.openLoan=session.open
+      const web=await createWeb({session,browser})
       e.web=web
       e.abort.signal.throwIfAborted()
       if(favorites.has(f.id)||p.lend?.length){
@@ -152,45 +155,82 @@ export async function directory({dir,client,lending,connect=connectNative,create
     }
   }
   function startLending(entry){
-    // A single polling stream sees edits on its next iteration. Never replay a
-    // request from an old stream when a device is reconnected or renamed.
-    if(entry.lender||!favorites.get(entry.id)?.lend.length)return
+    entry.lender?.abort()
+    const allowed=()=>favorites.get(entry.id)?.lend??[]
+    if(!allowed().length)return
     const controller=entry.lender=new AbortController()
     const signal=AbortSignal.any([controller.signal,entry.abort.signal])
-    const allowed=()=>favorites.get(entry.id)?.lend??[]
-    const results=[],seen=new Set()
-    let inflight=0,offered=false
+    const seen=new Set()
     async function serve(){
+      let delay=1000
       while(!signal.aborted){
         const tools=lending.tools().filter(t=>allowed().includes(t.id))
-        if(!tools.length&&!offered){
-          if(!allowed().length)break
-          await wait(2000,undefined,{signal})
-          continue
+        if(!tools.length){await wait(3000,undefined,{signal});continue}
+        let socket,timer
+        const calls=new Map(),approved=new Set()
+        let reason='eof'
+        const stop=()=>socket?.destroy()
+        const withdraw=()=>{
+          if(!socket.destroyed)socket.end('{"type":"stop"}\n',stop)
         }
-        offered=!!tools.length
-        const data=await entry.web.request('/api/nekotunnel/lend',{action:'poll',name:'Harness',tools,
-          sessions:[...entry.sessions],results:results.splice(0)},AbortSignal.any([signal,AbortSignal.timeout(18000)]))
-        if(!data?.ok||!Array.isArray(data.calls))break
-        for(const call of data.calls){
-          if(signal.aborted||!allowed().includes(call.tool)||!tools.some(t=>t.id===call.tool)||
-             typeof call.id!=='string'||call.id.length>128||seen.has(call.id))continue
-          if(inflight>=16||seen.size>=65536)throw Error('Tool request limit exceeded')
-          seen.add(call.id)
-          inflight++
-          lending.execute(call.tool,call.args,signal)
-            .then(value=>results.push({id:call.id,value}),()=>results.push({id:call.id,error:'provider_failed'}))
-            .finally(()=>{inflight--})
+        try{
+          socket=await entry.openLoan()
+          if(signal.aborted)return
+          signal.addEventListener('abort',withdraw,{once:true})
+          entry.stream=socket
+          socket.write(loanHello)
+          const send=frame=>writeLoan(socket,frame)
+          send({type:'offer',name:'Harness',tools,sessions:[...entry.sessions]})
+          timer=setInterval(()=>{
+            if(JSON.stringify(lending.tools().filter(t=>allowed().includes(t.id)))!==JSON.stringify(tools))stop()
+            else send({type:'ping'})
+          },10000)
+          await loanFrames(socket,msg=>{
+            if(signal.aborted||msg.type==='pong')return
+            if(msg.type==='status'){
+              delay=1000
+              approved.clear()
+              for(const offer of msg.offers){
+                if(['ready','waiting','blocked'].includes(offer.state))approved.add(offer.id)
+              }
+              if(msg.offers.length&&msg.offers.every(t=>t.state==='removed'))controller.abort()
+              return
+            }
+            if(msg.type==='cancel'){calls.get(msg.id)?.abort();return}
+            if(msg.type!=='call'||!approved.has(msg.tool)||!allowed().includes(msg.tool)||!tools.some(t=>t.id===msg.tool)||
+                typeof msg.id!=='string'||msg.id.length>128||calls.size>=16||signal.aborted)throw Error('Invalid tool call')
+            if(seen.has(msg.id))return
+            if(seen.size>=65536){controller.abort();return}
+            seen.add(msg.id)
+            const task=new AbortController()
+            calls.set(msg.id,task)
+            const finish=data=>{
+              calls.delete(msg.id)
+              if(!task.signal.aborted&&!signal.aborted)send({type:'result',id:msg.id,...data})
+            }
+            lending.execute(msg.tool,msg.args,task.signal)
+              .then(value=>finish({value}),()=>finish({error:'provider_failed'}))
+          })
+        }catch(error){
+          if(error.code==='UNSUPPORTED_HOST'){
+            console.warn('[NekoTunnel] lending requires an updated Host')
+            return
+          }
+          reason=error.code==='ETIMEDOUT'?'idle_timeout':error.name
+        }finally{
+          signal.removeEventListener('abort',withdraw)
+          if(entry.stream===socket)entry.stream=null
+          for(const task of calls.values())task.abort()
+          clearInterval(timer)
+          stop()
         }
-        await wait(30,undefined,{signal})
+        if(signal.aborted)return
+        console.warn('[NekoTunnel] lending stream:',reason,'retry='+delay+'ms')
+        await wait(delay,undefined,{signal})
+        delay=Math.min(delay*2,15000)
       }
     }
-    serve().catch(()=>{}).finally(async()=>{
-      controller.abort()
-      if(!entry.abort.signal.aborted)
-        await entry.web.request('/api/nekotunnel/lend',{action:'close'},AbortSignal.timeout(2000)).catch(()=>{})
-      entry.lender=null
-    })
+    serve().catch(()=>{if(!signal.aborted)console.warn('[NekoTunnel] lending stopped')})
   }
   function status(){
     const remotes=[]
@@ -217,6 +257,7 @@ export async function directory({dir,client,lending,connect=connectNative,create
       case 'favorite':{
         const f=stored(p,profile)
         const live=active.get(f.id)
+        const previous=favorites.get(f.id)?.lend??[]
         if(live?.hostKey){
           valid(!f.hostKey||live.hostKey===f.hostKey)
           f.hostKey=live.hostKey
@@ -226,7 +267,10 @@ export async function directory({dir,client,lending,connect=connectNative,create
           valid(!pinned||pinned===f.hostKey)
           map.set(f.id,f)
         })
-        if(live&&!live.connecting){live.name=f.name;startLending(live)}
+        if(live&&!live.connecting){
+          live.name=f.name
+          if(JSON.stringify(previous)!==JSON.stringify(f.lend))startLending(live)
+        }
         return {ok:true,id:f.id,favorite:f}
       }
       case 'unfavorite':
@@ -242,6 +286,7 @@ export async function directory({dir,client,lending,connect=connectNative,create
           valid(typeof p.sessionId==='string'&&p.sessionId.length<=180)
           entry.sessions.add(p.sessionId)
           if(entry.sessions.size>128)entry.sessions.delete(entry.sessions.values().next().value)
+          if(entry.stream)writeLoan(entry.stream,{type:'scope',sessions:[...entry.sessions]})
         }
         return p.action==='launch'?entry.web.launch(p):{ok:true}
       }

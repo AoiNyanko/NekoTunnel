@@ -45,7 +45,7 @@ export async function installSettings(ctx){
   const lending=await installLending(ctx,dir)
   const devices=await directory({dir,client,lending})
   let hub
-  const provider=peerProvider(ctx,{onPrompt:lending.prompt,onPeer(peer,{sessionId,publicKey}){
+  const provider=peerProvider(ctx,{onLend:lending.stream,onPrompt:lending.prompt,onPeer(peer,{sessionId,publicKey}){
     lending.bind(peer,{sessionId,publicKey})
     if(!runtime||!hub)return
     const {sessions,devices}=runtime.admin({cmd:'status'})

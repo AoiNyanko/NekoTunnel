@@ -92,6 +92,11 @@ try{
     console.log('PASS concurrent stdio round trips')
   }
   if (!useIPC) cli(config,'check',peer,'--route','tcp')
+  if(useIPC){
+    const {checkLending}=await import('./loan-stream.mjs')
+    await checkLending({link,ipc,root})
+    console.log('PASS MUX tool stream, replacement, revocation and stop')
+  }
   if(process.env.DSH_GO_ROOT){
     const {checkBridge}=await import('./loopback-dsh.mjs')
     await checkBridge({link,ipc,peer,root})
