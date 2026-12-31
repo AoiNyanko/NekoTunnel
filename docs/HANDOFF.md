@@ -1,5 +1,20 @@
 # NekoDesk 源码交接
 
+## 0.2.4 之后的接手顺序
+
+先看[当前计划](PLAN.md)。优先处理 **dsh-Go 主控 → 原版 DeepSeek Harness 被控** 的实际使用问题。被控端安装官方 Harness 和 [NekoTunnel 插件](PLUGIN.md) 即可。下文 preview.3 的定制 Harness 仓库与打包步骤仅供复现旧版使用。
+
+当前对照版本为 [NekoTunnel 0.2.4](RELEASE-0.2.4.md) 和 [dsh-Go Android Debug 12311827](https://github.com/AoiNyanko/dsh-Go/releases/tag/android-debug-12311827)。Android 包内的桥接代码固定在 0.2.3，0.2.4 只调整 Web 主控界面。测试包使用公开测试签名，仅用于隔离测试。
+
+### Web 跨机只读历史 · 已调查，暂缓开发
+
+- **触发条件**　主控后端可以经隧道读取目录和历史。浏览器还需访问主控机的独立回环地址才能打开完整原生工作区。浏览器与主控分处两台机器时，浏览器的 `localhost` 指向自己，因而可能看到「只读历史」。该标签不能用来判断隧道断开或被控端拒绝写入。详见[浏览器探测](../bridge/settings-client.js#L211-L216)和[工作区降级](../bridge/settings-client.js#L678-L713)。
+- **显示限制**　[历史组件](../bridge/history.mjs#L12-L25)只提取文本块，可能将工具调用等显示为「非文字消息」，也没有按来源区分真人输入和上下文消息。dsh-Go 使用[独立的 Harness 客户端连接](https://github.com/AoiNyanko/dsh-Go/blob/4bef0758e3941239a3662a4673bfe19f0a3d1231/app/lib/remote/neko/neko_host_link.dart#L159-L176)，不依赖浏览器的回环地址探测。
+- **后续参考**　原版 Harness 的 [WebWorker 客户端](https://github.com/deepseek-ai/deepseek-harness/blob/fe1994a9894feb384224038199a985798d81b1ce/packages/experimental/webworker-runtime/src/client/index.ts#L134-L171)和 [Host](https://github.com/deepseek-ai/deepseek-harness/blob/fe1994a9894feb384224038199a985798d81b1ce/packages/experimental/webworker-runtime/src/worker-host.ts#L249-L262)展示了自定义请求、双向流和上传通道。普通插件能否在已启动的页面内安全复用第二套原生客户端仍未实测，尤其要隔离同 ID 会话的草稿、审批与终端。
+- **重新评估条件**　等[上游多主机接口讨论](https://github.com/deepseek-ai/deepseek-harness/discussions/8404#discussioncomment-20944507)有可用扩展点，或出现明确的跨机 Web 操作需求后再评估。保留现有插件能力，不开放回环端口，不替换主页面的全局连接，不为此改造或维护 Harness Fork。
+
+## 历史交接 · 0.2.0
+
 0.2.0 参阅[发布说明](RELEASE-0.2.0.md)、[中继策略](NETWORK.md)和[插件安装](PLUGIN.md)。[多实例候选版记录](LOCAL-020.md)及以下 preview.3 验收记录供历史对照。
 
 ## preview.3
