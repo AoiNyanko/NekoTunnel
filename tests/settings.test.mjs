@@ -7,6 +7,9 @@ import {harnessClient} from '../bridge/harness.mjs'
 test('new relay policy changes require startup consent, legacy defaults keep it',()=>{
   const legacy={id:'123456',uuid:'id',server:'id:21116',key:'key',relay:'id:21117'}
   assert.equal(binding(legacy),binding({...legacy,relay_mode:'',relay_protocol:'auto',relay_rules:[]}))
+  assert.equal(binding(legacy),binding({...legacy,legacy_files:null,legacy_terminal:false,legacy_port_forward:false}))
+  for(const patch of [{legacy_terminal:true},{legacy_files:'/srv/share'},{legacy_port_forward:true}])
+    assert.notEqual(binding(legacy),binding({...legacy,...patch}))
   for(const patch of [{relay_mode:'auto'},{relay_mode:'fixed'},{relay_protocol:'ws'},{relay_rules:[{relay:'id:21117',protocol:'wss'}]}])
     assert.notEqual(binding(legacy),binding({...legacy,...patch}))
 })

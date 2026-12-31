@@ -19,7 +19,7 @@ await mkdir(out)
 for (const dir of ['bin','docs','bridge','include']) await mkdir(join(out,dir))
 const resources = [
   'README.md','LICENSE','package.json','sdk.mjs','events.mjs','files.mjs','include/nekotunnel.h',
-  ...['host','embedded','harness','managed','desktop','files-cli','plugin','stdio','network'].map(n=>'bridge/'+n+'.mjs'),
+  ...['host','embedded','harness','history','managed','desktop','files-cli','plugin','stdio','network'].map(n=>'bridge/'+n+'.mjs'),
   'bridge/cordis.patch.yml','bridge/settings-client.js','bridge/settings.mjs','bridge/lending.mjs','bridge/instances.mjs','bridge/tools-cli.mjs',
   ...['ACCESS','QUICKSTART','INTEGRATIONS','NETWORK','PLUGIN'].map(n=>'docs/'+n+'.md')
 ]
@@ -59,7 +59,7 @@ const pkg=resolve('dist','bundle-'+platform)
 await mkdir(pkg)
 for(const dir of ['bridge','bin'])await mkdir(join(pkg,dir))
 for(const resource of ['LICENSE','sdk.mjs','bin/nekotunnel.node','bridge/cordis.patch.yml','bridge/settings-client.js','bridge/settings.mjs',
-    ...['embedded','harness','managed','desktop','plugin','lending','instances','tools-cli','network'].map(n=>'bridge/'+n+'.mjs')]){
+    ...['embedded','harness','history','managed','desktop','plugin','lending','instances','tools-cli','network'].map(n=>'bridge/'+n+'.mjs')]){
   await copyFile(join(out,resource),join(pkg,resource))
 }
 await copyFile('docs/PLUGIN.md',join(pkg,'README.md'))

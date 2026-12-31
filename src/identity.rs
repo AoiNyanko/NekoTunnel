@@ -301,6 +301,31 @@ impl Config {
         self.verifier = B64.encode(h1(pass, &self.salt));
         Ok(())
     }
+    pub(crate) fn set_legacy(
+        &mut self,
+        files: Option<PathBuf>,
+        terminal: bool,
+        port_forward: bool,
+    ) -> Result<()> {
+        ensure!(cfg!(target_os = "linux"), "legacy services require Linux");
+        if files.is_some() || terminal || port_forward {
+            ensure!(
+                self.totp.is_none() && self.auth_mode != crate::approval::AuthMode::Approve,
+                "legacy services require password authentication without TOTP"
+            );
+            ensure!(
+                !self.allowlist.enabled || self.allowlist.ids.values().any(Option::is_none),
+                "classic clients cannot satisfy a pinned device key"
+            );
+        }
+        if let Some(path) = &files {
+            ensure!(path.is_absolute(), "choose an absolute share directory");
+        }
+        self.legacy_files = files.map(fs::canonicalize).transpose()?;
+        self.legacy_terminal = terminal;
+        self.legacy_port_forward = port_forward;
+        Ok(())
+    }
     pub fn store(&self, path: &Path) -> Result<()> {
         self.validate()?;
         atomic_json(path, self)

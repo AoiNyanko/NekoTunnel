@@ -29,7 +29,7 @@ def bundle(folder, addon):
     package = folder / 'package'
     package.mkdir()
     meta = {
-        'name': '@aoinyanko/dsh-nekotunnel', 'version': '0.2.0',
+        'name': '@aoinyanko/dsh-nekotunnel', 'version': json.loads((ROOT / 'package.json').read_text())['version'],
         'type': 'module', 'main': './bridge/plugin.mjs',
         'exports': {'.': './bridge/plugin.mjs', './client': './bridge/settings-client.js',
                     './package.json': './package.json', './bridge/cordis.patch.yml': './bridge/cordis.patch.yml'},
@@ -87,11 +87,12 @@ def launch(stack, cwd, cli, tgz, sdk=None, observer=False):
             "command:process.execPath,args:" + json.dumps(args) + "})}", encoding='utf-8')
         patch = cwd / 'profile' / 'cordis.patch.yml'
         patch.write_text('- insert:\n    - id: sample\n      name: ./sample.mjs\n', encoding='utf-8')
-    elif observer:
+    if observer:
         env['NEKO_TEST_OBSERVER'] = '1'
         shutil.copy(ROOT / 'tests' / 'stock-tools-probe.mjs', cwd / 'profile')
         patch = cwd / 'profile' / 'cordis.patch.yml'
-        patch.write_text('- insert:\n    - id: ntqa-observer\n      name: ./stock-tools-probe.mjs\n', encoding='utf-8')
+        with patch.open('a', encoding='utf-8') as file:
+            file.write('- insert:\n    - id: ntqa-observer\n      name: ./stock-tools-probe.mjs\n')
     proc = subprocess.Popen(start, **settings)
     stack.callback(stop, proc)
     urls = queue.Queue()
@@ -138,7 +139,7 @@ def session(page, operation, **params):
       const response=await fetch('/api/'+method,{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({type:'client-request',rpcId:crypto.randomUUID(),method,payload:{args:{request}}})})
       return (await response.json()).result
-    }""", ['session/' + operation, params])
+    }""", [operation if '/' in operation else 'session/' + operation, params])
     assert result['ok']
     return result['value']
 
@@ -160,7 +161,19 @@ def inspect_tools(page, folder, selected, unrelated, invoke):
         assert evidence['passed']
 
 
-def check(a, b, server, mcp):
+def seed(page, folder, selected, sample):
+    request, result = folder / 'sample-request.json', folder / 'sample-result.json'
+    tmp = request.with_suffix('.tmp')
+    tmp.write_text(json.dumps(dict(selected=selected, sample=sample)), encoding='utf-8')
+    tmp.rename(request)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not result.exists():
+        page.wait_for_timeout(100)
+    assert json.loads(result.read_text())['seeded']
+    result.unlink()
+
+
+def check(a, b, server, observer, mcp):
     click = lambda text: a.get_by_text(text, exact=True).first.click()
     rpc(a, 'save', server=server)
     rpc(b, 'save', server=server)
@@ -171,7 +184,20 @@ def check(a, b, server, mcp):
     rpc(b, 'policy', mode='approve', enabled=True, ids=[identity])
     rpc(b, 'start')
     print('Two stock Hosts ready, sharing restricted to the test controller', flush=True)
-    click('项目与会话')
+    folder = observer.parents[1] / 'fixture'
+    folder.mkdir()
+    workspace = session(a, 'workspace/create', path=str(folder))['workspace']
+    local = session(a, 'create', workspaceId=workspace['workspaceId'])['sessionId']
+    seed(a, observer.parents[1] / 'left' / 'profile', local, 'live')
+    session(a, 'rename', sessionId=local, title='Local Greeting')
+    a.wait_for_timeout(500)
+    if not a.get_by_text('Local Greeting', exact=True).first.is_visible():
+        a.get_by_text('fixture', exact=True).first.click()
+    a.get_by_text('Local Greeting', exact=True).first.click(button='right')
+    click('在所有设备搜索同名会话')
+    assert a.get_by_label('会话标题', exact=True).input_value() == 'Local Greeting'
+    click('清除搜索')
+    print('Stock session menu opened a scoped title search', flush=True)
     click('管理设备')
     click('粘贴邀请')
     a.get_by_label('邀请链接', exact=True).fill(rpc(b, 'invite')['invite'])
@@ -295,8 +321,32 @@ def check(a, b, server, mcp):
             b.get_by_text('启用', exact=True).click()
             b.get_by_text('已允许', exact=True).wait_for()
             print('Managed tool session scope and enable/disable passed', flush=True)
+        # Simulate a forwarded browser that cannot reach *any* ephemeral listener.
+        seed(b, observer, extra, 'history')
+        before = list(scopes)
+        a.route(re.compile(r'^http://nt-[a-f0-9]+\.localhost:'), lambda route: route.abort())
+        click('管理设备')
+        click('返回项目')
+        tree.locator('.nt-filter select').first.select_option('remote')
+        tree.get_by_text('搜索标题', exact=True).click()
+        query = tree.get_by_label('会话标题', exact=True)
+        query.fill('no-match')
+        tree.get_by_text('未找到匹配的会话', exact=True).wait_for()
+        query.fill('验收会话')
+        tree.get_by_text('另一条验收会话', exact=True).first.click()
+        history = a.locator('.nt-history')
+        history.get_by_text('历史样例 47', exact=True).wait_for(timeout=21000)
+        history.get_by_text('加载更早的消息', exact=True).click()
+        history.get_by_text('历史样例 0', exact=True).wait_for()
+        seed(b, observer, extra, 'live')
+        history.get_by_text('看看我手机电量', exact=True).wait_for()
+        tree.locator('.nt-filter select').first.select_option('local')
+        history.get_by_text('看看我手机电量', exact=True).wait_for()
+        assert scopes == before
+        print('Controller-only snapshot, paging, live subscription and search passed', flush=True)
         rpc(a, 'close', id=remote['id'])
         a.get_by_text('此设备已断开', exact=True).wait_for()
+        history.get_by_text('看看我手机电量', exact=True).wait_for()
         session(b, 'rename', sessionId=extra, title='断开后在原设备继续')
         if mcp:
             b.get_by_text('来源已离线', exact=True).wait_for(timeout=26000)
@@ -305,6 +355,8 @@ def check(a, b, server, mcp):
         assert rpc(b, 'status')['sharing']
         print('In-frame navigation and disconnection passed', flush=True)
     except Exception:
+        print('History diagnostics', a.locator('.nt-history article').count(), 'messages,',
+              a.locator('.nt-history [role=alert]').all_text_contents(), 'filters', tree.locator('select').count(), flush=True)
         print('Frame diagnostics', len(outcomes), 'responses, first statuses', outcomes[:7],
               'unexpected', [r for r in outcomes if r[1]>=400 or r[0]=='target'][:6],
               'messages', a.evaluate('window._testFrameEvents'),
@@ -324,15 +376,16 @@ def main():
     with tempfile.TemporaryDirectory(prefix='dsh-stock-ui-') as tmp, ExitStack() as stack:
         folder = Path(tmp)
         tgz = bundle(folder, args.addon)
-        left = launch(stack, folder / 'left', args.cli, tgz, args.mcp_sdk)
-        right = launch(stack, folder / 'right', args.cli, tgz, observer=bool(args.mcp_sdk))
+        left = launch(stack, folder / 'left', args.cli, tgz, args.mcp_sdk, observer=True)
+        right = launch(stack, folder / 'right', args.cli, tgz, observer=True)
         play = stack.enter_context(sync_playwright())
         browser = play.chromium.launch(channel=args.browser, headless=True,
                                        args=['--disable-background-networking'])
         stack.callback(browser.close)
         a, b = tab(browser, left), tab(browser, right)
         try:
-            check(a, b, server, folder / 'right' / 'profile' if args.mcp_sdk else None)
+            observer = folder / 'right' / 'profile'
+            check(a, b, server, observer, observer if args.mcp_sdk else None)
         finally:
             rpc(b, 'stop')
 

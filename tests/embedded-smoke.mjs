@@ -49,10 +49,22 @@ try {
   const policy={action:'policy',config,ids:[],mode:'approve',enabled:true}
   assert.equal(run(policy).ok,false)
   assert.ok(run({...policy,ids:['12345678']}).ok)
+  const legacy={action:'legacy',config,files:null,terminal:false,port_forward:false}
+  assert.equal(run({...legacy,terminal:true}).ok,false)
   assert.ok(run({...policy,enabled:false,mode:'both'}).ok)
+  assert.equal(run({...legacy,files:'.'}).ok,false)
+  assert.equal(run({...legacy,files:dir,terminal:true,port_forward:true}).ok,process.platform==='linux')
+  if(process.platform==='linux'){
+    const enabled=JSON.parse(await readFile(config,'utf8'))
+    assert.ok(enabled.legacy_files&&enabled.legacy_terminal&&enabled.legacy_port_forward)
+    assert.ok(run(legacy).ok)
+    const off=JSON.parse(await readFile(config,'utf8'))
+    assert.ok(!off.legacy_files&&!off.legacy_terminal&&!off.legacy_port_forward)
+  }
   const start=run({action:'start',config})
   assert.ok(start.ok)
   assert.equal(run({...policy,enabled:false}).ok,false)
+  assert.equal(run(legacy).ok,false)
   assert.equal(run({action:'start',config}).ok,false)
   assert.ok(run({action:'stop',handle:start.handle}).ok)
   assert.equal(run({action:'ready',handle:start.handle}).ok,false)

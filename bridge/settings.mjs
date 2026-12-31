@@ -30,6 +30,7 @@ export function admitted(req,peer,server) {
 
 export function binding(p){
   const fields=[p.id,p.uuid,p.server,p.key,p.relay,p.api_server,p.services]
+  if(p.legacy_files||p.legacy_terminal||p.legacy_port_forward)fields.push(p.legacy_files,p.legacy_terminal,p.legacy_port_forward)
   if(p.wss||p.ip_family||p.protocol)fields.push(p.wss,p.ip_family,p.protocol)
   if(p.relay_mode||(p.relay_protocol&&p.relay_protocol!=='auto')||p.relay_rules?.length)
     fields.push(p.relay_mode||'',p.relay_protocol||'auto',p.relay_rules??[])
@@ -139,6 +140,9 @@ export async function installSettings(ctx){
       password:state.temp_password,...devices.status(),tools:lending.tools(),managed:lending.list(),
       profile:profile&&{id:profile.id,hostKey,protocol:profile.protocol,ip_family:profile.ip_family,wss:profile.wss,server:profile.server,relay:profile.relay,key:profile.key,api:profile.api_server,
         relay_mode:profile.relay_mode,relay_protocol:profile.relay_protocol,relay_rules:profile.relay_rules,
+        legacy:{linux:process.platform==='linux',files:profile.legacy_files??'',terminal:!!profile.legacy_terminal,
+          port_forward:!!profile.legacy_port_forward,totp:!!profile.totp,
+          pinned:!!profile.allowlist?.enabled&&Object.values(profile.allowlist.ids).every(Boolean)},
         mode:profile.auth_mode??'both',enabled:profile.allowlist?.enabled??false,
         ids:Object.keys(profile.allowlist?.ids??{}),controller:command({action:'identity',config:client}).id}}
   }
@@ -157,7 +161,7 @@ export async function installSettings(ctx){
       return {ok:true,invite,qr:invite.length<=qrLimit?command({action:'qr',text:invite}).qr:null}
     }
     if(p.action==='managed')return lending.manage(p)
-    if(['favorite','unfavorite','scope','connect','close','launch','projects','remote'].includes(p.action)){
+    if(['favorite','unfavorite','scope','connect','close','launch','projects','older','remote'].includes(p.action)){
       if(p.action==='connect'&&busy)throw Error('Busy')
       return devices.perform(p,profile,origin)
     }
@@ -171,6 +175,11 @@ export async function installSettings(ctx){
           break
         case 'save':await save(p.server);break
         case 'policy':await policy(p);break
+        case 'legacy':
+          if(!profile||bridge||external||attachedHost(file))throw Error('Busy')
+          command({action:'legacy',config:file,files:p.files,terminal:p.terminal,port_forward:p.port_forward})
+          await reload()
+          break
         case 'start':
           try{await start()}catch(error){if(!closing&&!bridge)reportStartup(error);throw error}
           break
@@ -211,10 +220,12 @@ export async function installSettings(ctx){
         body+=part
         if(body.length>65536)return res.writeHead(413).end('{}')
       }
-      const result=await perform(JSON.parse(body),req.headers.origin)
+      const input=JSON.parse(body)
+      if(input.action==='follow')return devices.follow(input,res)
+      const result=await perform(input,req.headers.origin)
       res.end(JSON.stringify(result))
      }catch(err){
-      const code=err.code==='host_key_mismatch'?err.code:'request_failed'
+      const code=['host_key_mismatch','offline','missing','denied','unsupported','network'].includes(err.code)?err.code:'request_failed'
       res.writeHead(400).end(JSON.stringify({ok:false,code}))
     }
   }

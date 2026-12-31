@@ -85,14 +85,15 @@ test('favorites restore relay policy on reconnect, suggestions do not pin discov
   assert.equal(d.status().favorites[0].relay,'[::1]:21117')
   assert.deepEqual(d.status().favorites[0].relay_rules,relay_rules)
 })
-test('project grouping keeps workspace membership and skips children and archived sessions',()=>{
+test('project grouping keeps workspace membership and archived sessions but skips children',()=>{
   const projects=groupProjects({projects:[{id:'w',name:'Project',sessionIds:['1']}],archived:['2']},
     [{sessionId:'1',cwd:'/a',projections:{values:{title:'Title'}}},{sessionId:'2'},{sessionId:'3',parentSessionId:'1'},
       {sessionId:'4',cwd:'D:\\work\\local'}])
-  assert.equal(projects.length,2)
+  assert.equal(projects.length,3)
   assert.equal(projects[0].sessions[0].title,'Title')
-  assert.equal(projects[1].name,'local')
-  assert.deepEqual(projects.flatMap(p=>p.sessions.map(s=>s.id)),['1','4'])
+  assert.ok(projects[1].sessions[0].archived)
+  assert.equal(projects[2].name,'local')
+  assert.deepEqual(projects.flatMap(p=>p.sessions.map(s=>s.id)),['1','2','4'])
 })
 test('two connections route independently, never persist passwords and reject key changes before dial',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'nt-directory-'))
@@ -111,12 +112,18 @@ test('two connections route independently, never persist passwords and reject ke
   const a=await d.perform({id:saved.id,action:'connect',password:'session-only',otp:'034291'})
   const b=await d.perform({...device,action:'connect',peer:'102345679'})
   assert.equal(d.status().remotes.length,2)
+  const generation=d.status().remotes.find(r=>r.id===a.id).generation
+  const scope={action:'scope',id:a.id,generation,sessionId:'same-id'}
+  await assert.rejects(d.perform({...scope,id:b.id}),{code:'offline'})
+  await assert.rejects(d.perform({...scope,generation:undefined}),{code:'offline'})
+  assert.ok((await d.perform(scope)).ok)
   assert.equal(d.status().favorites[0].hostKey,device.hostKey)
   assert.doesNotMatch(await readFile(join(dir,'favorites.json'),'utf8'),/session-only|034291|password|otp/)
   await assert.rejects(d.perform({action:'launch'}))
   assert.equal((await d.perform({action:'projects',id:a.id})).projects[0].path,'/device-1')
   assert.equal((await d.perform({action:'launch',id:b.id,sessionId:'same-id'})).handle,2)
   await d.perform({action:'close',id:a.id})
+  await assert.rejects(d.perform(scope),{code:'offline'})
   assert.deepEqual(closed,[1])
   assert.equal(d.status().remote.id,b.id)
   await assert.rejects(d.perform({...device,action:'connect',hostKey:key(3)}),{code:'host_key_mismatch'})

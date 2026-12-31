@@ -510,7 +510,7 @@ fn host_command_inner(text: &str) -> Result<serde_json::Value> {
         cfg.store(&path)?;
         return Ok(json!({"ok":true}));
     }
-    if action == "configure" || (cfg!(feature = "node") && action == "policy") {
+    if action == "configure" || (cfg!(feature = "node") && matches!(action, "policy" | "legacy")) {
         let path = Path::new(p["config"].as_str().context("missing profile")?).canonicalize()?;
         ensure!(
             !hosts
@@ -529,7 +529,15 @@ fn host_command_inner(text: &str) -> Result<serde_json::Value> {
                 "different IPC endpoint"
             );
         }
-        if action == "policy" {
+        if action == "legacy" {
+            cfg.set_legacy(
+                serde_json::from_value(p.get("files").context("missing directory")?.clone())?,
+                p["terminal"].as_bool().context("missing terminal policy")?,
+                p["port_forward"]
+                    .as_bool()
+                    .context("missing forwarding policy")?,
+            )?;
+        } else if action == "policy" {
             cfg.auth_mode = serde_json::from_value(p["mode"].clone())?;
             let ids: Vec<String> = serde_json::from_value(p["ids"].clone())?;
             ensure!(ids.len() <= 128, "too many controllers");

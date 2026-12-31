@@ -16,7 +16,19 @@ export function apply(ctx){
   const output=join(root,'sample-result.json')
   const signal=new AbortController()
   let busy=false
-  async function check({selected,unrelated,invoke}){
+  async function check({selected,unrelated,invoke,sample}){
+    if(sample==='history'||sample==='live'){
+      const agent=ctx.agents.get(selected)
+      for(let i=0;i<(sample==='history'?48:1);i++){
+        const turn=sample==='history'?i+1:49
+        agent.session.append('turn/start',{turn})
+        const text=sample==='history'?'历史样例 '+i:'看看我手机电量'
+        agent.session.append('user/message',{id:randomUUID(),role:'user',source:{kind:'user'},
+          content:[{type:'text',text}]},{surfaceOp:'append'})
+        agent.session.append('turn/end',{turn,reason:{kind:'completed'}})
+      }
+      return {seeded:true}
+    }
     const a=ctx.agents.get(selected),b=ctx.agents.get(unrelated)
     if(!a||!b||a===b)return {agent:false}
     const granted=ctx.tools.getAll(a).filter(match)

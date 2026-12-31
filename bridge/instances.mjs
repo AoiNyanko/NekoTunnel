@@ -7,6 +7,7 @@ import {once} from 'node:events'
 import {setTimeout as wait} from 'node:timers/promises'
 import {harnessClient} from './harness.mjs'
 import {command,connectNative} from './embedded.mjs'
+import {followHistory,olderHistory} from './history.mjs'
 
 import {descriptor,publicKey} from './network.mjs'
 export {invitation,parseInvite} from './network.mjs'
@@ -31,12 +32,12 @@ function sessionFor({port,token}) {
   }}
 }
 export function groupProjects({projects=[],archived=[]},items){
-  const removed=new Set(archived)
+  const hidden=new Set(archived)
   const known=projects.map(p=>({...p,sessions:[]}))
   const owner=new Map(known.flatMap(p=>(p.sessionIds??[]).map(id=>[id,p])))
   const folders=new Map()
   for(const row of items){
-    if(!row?.sessionId||row.parentSessionId||removed.has(row.sessionId))continue
+    if(!row?.sessionId||row.parentSessionId)continue
     let p=owner.get(row.sessionId)
     if(!p){
       const path=row.cwd||''
@@ -44,7 +45,7 @@ export function groupProjects({projects=[],archived=[]},items){
       p=folders.get(path)
     }
     p.path||=row.cwd||''
-    p.sessions.push({id:row.sessionId,title:row.projections?.values?.title||row.title||'新对话',running:!!row.running,updatedAt:row.updatedAt})
+    p.sessions.push({id:row.sessionId,title:row.projections?.values?.title||row.title||'新对话',archived:hidden.has(row.sessionId),running:!!row.running,updatedAt:row.updatedAt})
   }
   return [...known,...folders.values()].map(({id,name,path,sessions})=>({id,name:name||path||'项目',path:path||'',sessions}))
 }
@@ -135,7 +136,7 @@ export async function directory({dir,client,lending,connect=connectNative,create
         })
       }
       e.abort.signal.throwIfAborted()
-      Object.assign(e,{connecting:false,hostKey:native.hostKey,path:native.path,ipFamily:native.ipFamily,relay_server:native.relay_server})
+      Object.assign(e,{connecting:false,generation:randomUUID(),hostKey:native.hostKey,path:native.path,ipFamily:native.ipFamily,relay_server:native.relay_server})
       if(native.relay_server){
         const {key,server}=f,relay=native.relay_server
         recentRelays=[{key,server,relay},...recentRelays.filter(r=>r.key!==key||r.server!==server||r.relay!==relay)].slice(0,16)
@@ -196,10 +197,20 @@ export async function directory({dir,client,lending,connect=connectNative,create
     for(const e of active.values()){
       if(!e.connecting&&!run({action:'alive',handle:e.handle}).alive){drop(e);continue}
       const {id,name,peer,path,hostKey,connecting,ipFamily,relay_server}=e
-      remotes.push({id,name,peer,path,connecting,hostKey,ipFamily,relay_server,origin:e.web?.origin})
+      remotes.push({id,name,peer,path,connecting,hostKey,ipFamily,relay_server,generation:e.generation,origin:e.web?.origin,probe:e.web?.probe})
     }
     return {remotes,connecting:remotes.some(r=>r.connecting),remote:remotes.find(r=>!r.connecting),
       favorites:[...favorites.values()],recentRelays}
+  }
+  function live(p){
+    const entry=active.get(p.id)
+    if(!entry?.generation||entry.generation!==p.generation)throw Object.assign(Error('Device changed'),{code:'offline'})
+    valid(typeof p.sessionId==='string'&&p.sessionId.length>0&&p.sessionId.length<=180)
+    return entry
+  }
+  function follow(p,res){
+    const entry=live(p)
+    return followHistory(entry.web,p.sessionId,res,entry.abort.signal)
   }
   async function perform(p,profile,browser){
     switch(p.action){
@@ -225,14 +236,16 @@ export async function directory({dir,client,lending,connect=connectNative,create
       case 'connect':return dial(p,profile,browser)
       case 'close':drop(select(p.id));return {ok:true}
       case 'scope':case 'launch':{
-        const entry=select(p.id)
-        if(p.sessionId){
+        const entry=p.action==='scope'?live(p):select(p.id)
+        if(p.generation&&p.generation!==entry.generation)throw Error('Device changed')
+        if(p.action==='scope'){
           valid(typeof p.sessionId==='string'&&p.sessionId.length<=180)
           entry.sessions.add(p.sessionId)
           if(entry.sessions.size>128)entry.sessions.delete(entry.sessions.values().next().value)
         }
         return p.action==='launch'?entry.web.launch(p):{ok:true}
       }
+      case 'older':return olderHistory(live(p).web,p)
       case 'projects':return {ok:true,projects:await projects(select(p.id).web)}
       case 'remote':
         valid(['list','approve','deny'].includes(p.cmd))
@@ -240,7 +253,7 @@ export async function directory({dir,client,lending,connect=connectNative,create
       default:throw Error('Unknown device action')
     }
   }
-  return {status,perform,get busy(){return active.size>0},close(){
+  return {status,perform,follow,get busy(){return active.size>0},close(){
     closed=true
     for(const entry of active.values())drop(entry)
     return queue

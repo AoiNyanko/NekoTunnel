@@ -2,11 +2,23 @@
 
 ## Multiple instances
 
-Install the 0.2.2 plugin on each participating Web profile and restart each profile. The matching Android test app carries its own guest adapter.
+Install the 0.2.3 plugin on each participating Web profile and restart each profile. The matching Android test app carries its own guest adapter.
+
+From a named conversation's native row menu, choose **在所有设备搜索同名会话**. This opens **项目与会话** with the title as the initial query. Hosts that expose the workspace header action also get a shortcut there. The native sidebar still lists its own Host's rows. [Upstream discussion of source-aware navigation](https://github.com/deepseek-ai/deepseek-harness/discussions/8404#discussioncomment-20944507).
+
+When the browser cannot reach the controller's separate loopback listener, choose a conversation in the index. The authenticated controller streams a read-only text history, including older pages and new committed messages. Reading a preview does not grant tools. Full editing, attachments, files and terminal access use the isolated native workspace and require browser access to the controller's loopback. Keep the owner UI on loopback. For a forwarded browser, preserve the original controller port and origin. Never expose the ephemeral listener on the LAN.
+
+Borrowing preserves user messages. The read-only `neko_device_sources` tool reports the session's authorized providers and the sender when the current turn has one known, available source. Unknown, mixed and offline sources have no default. Device names are display labels. Individual tool grants and confirmations still apply.
+
+### Classic RustDesk compatibility
+
+Open **共享本机 → 传统 RustDesk 兼容** as the local owner of an embedded Linux Host. Stop sharing before saving changes, check the startup preference and restart sharing. Each service starts disabled on new profiles. Choose an existing dedicated directory, a shell with the service account's rights, or TCP forwarding to destinations reachable by that account. Server permissions can further restrict each connection. Desktop access remains disabled.
+
+Classic authentication requires a password and cannot verify TOTP or pinned controller keys. A classic ID alone is self-reported. Keep strict policies intact. A standalone Host is managed from its own terminal with `nekotunnel -c host.json legacy`.
 
 * On the sharing device, open **共享本机 → 显示配对二维码**. Scan with dsh-Go or use **复制邀请链接**. The invitation includes the device ID, public keys and server endpoints. Treat it as identifying information. Passwords, session credentials and access grants are excluded. Check the key with the owner if you receive an invitation over an untrusted channel.
 * On the controller, use **粘贴邀请** or manual entry. A saved device is pinned on its first successful login. Changing its key requires a new pairing. Configure optional tools when editing the device. New connections have no borrowed tools by default.
-* Open **项目与会话** in the sidebar. Select all devices or a subset. The plus sign on a project creates a conversation on that instance. The embedded work area uses the selected Host's original Harness Web UI in an isolated origin. It needs a browser that supports partitioned cookies on loopback. **新标签打开** remains available. Closing the panel keeps the connection open. Select **断开** to end it.
+* Open **项目与会话** in the sidebar. Use **会话来源** to select all sources, local only, all remotes or one device. Search titles and filter archived sessions independently of the selected conversation. The plus sign on a project creates a conversation on that instance. The embedded work area uses the selected Host's original Harness Web UI in an isolated origin. It needs a browser that supports partitioned cookies on loopback. **新标签打开** remains available. Closing the panel keeps the connection open. Select **断开** to end it.
 * On the recipient, open **托管工具**. Check the source fingerprint and tool before approving. A grant is tied to the provider's public key and tool description and schema. By default only sessions that the controller opens or creates are eligible. The owner can add or exclude sessions, rename, disable or remove tools. Reconnecting a removed tool requires fresh consent. The provider retains the original MCP server configuration and credentials. Tool arguments and results travel between the two devices.
 * An accepted connection has full Harness owner privileges, including settings, file and shell access. Tool scoping controls tool availability and does not sandbox the connected owner. Tunnel credentials, trusted devices and lending approvals are managed locally. Delegating connection approval does not transfer a lasting grant.
 
@@ -15,7 +27,7 @@ For a headless Linux Web profile the local owner may use the plugin's `node brid
 ## Install into the Web profile
 
 ```sh
-dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.2.2/dsh-nekotunnel.tgz
+dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.2.3/dsh-nekotunnel.tgz
 ```
 
 Alternatively, pass a local .tgz path. No npm account or install script is needed. The plugin loads a native module inside the Host and stays idle without configuration.

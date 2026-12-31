@@ -186,6 +186,31 @@ async fn classic(s: Config, mut lr: rd::LoginRequest, policy: u64) -> Result<Wir
     );
     Ok(b)
 }
+#[test]
+fn plugin_legacy_policy_keeps_stricter_authentication() {
+    let (mut host, _, _) = fixture();
+    let original = host.clone();
+    assert_eq!(
+        host.set_legacy(None, true, false).is_ok(),
+        cfg!(target_os = "linux")
+    );
+    host = original;
+    host.totp = Some("enabled".into());
+    assert!(host.set_legacy(None, true, false).is_err());
+    assert!(host.totp.is_some());
+    host.totp = None;
+    host.auth_mode = crate::approval::AuthMode::Approve;
+    assert!(host.set_legacy(None, false, true).is_err());
+    host.auth_mode = crate::approval::AuthMode::Both;
+    host.allowlist.enabled = true;
+    host.allowlist
+        .ids
+        .insert("12345678".into(), Some("pinned".into()));
+    assert!(host.set_legacy(None, true, true).is_err());
+    assert!(!host.allowlist.permits("12345678", None));
+    assert!(!host.legacy_terminal && !host.legacy_port_forward && host.legacy_files.is_none());
+}
+
 #[tokio::test]
 async fn legacy_is_opt_in_and_never_desktop_or_forward() {
     for i in 0..4 {
