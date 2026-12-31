@@ -377,10 +377,15 @@ pub(crate) async fn dial_with_relay(c: &Config, id: &str, route: Route) -> Resul
         } else {
             &c.protocol
         };
-        let raw = timeout(Duration::from_secs(14), dial_inner(c, id, route, protocol))
-            .await
-            .context("rendezvous timeout")
-            .and_then(|x| x);
+        let attempt = timeout(Duration::from_secs(14), dial_inner(c, id, route, protocol)).await;
+        // A stalled direct candidate can consume the entire first budget before
+        // dial_inner reaches hbbr. Use the remaining deadline for relay only.
+        // Never retry login or override explicit direct/protocol selections.
+        if attempt.is_err() && auto && route == Route::Auto && c.wss.is_empty() {
+            route_trace!("auto path deadline; reserving remaining time for relay");
+            return dial_inner(c, id, Route::Relay, protocol).await;
+        }
+        let raw = attempt.context("rendezvous timeout").and_then(|x| x);
         if raw.is_err() && auto && !c.wss.is_empty() && matches!(route, Route::Auto | Route::Relay)
         {
             let mut via = c.clone();

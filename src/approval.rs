@@ -1,4 +1,4 @@
-//! Owner-only local management and session-scoped delegated approvals.
+//! Owner-only local management and session-scoped or explicitly remembered delegated approvals.
 use crate::log_locale::Message as L;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -212,12 +212,13 @@ impl ApprovalHub {
         if !who.client_id.is_empty() && state.devices.record(&who, false).is_err() {
             crate::diagnostics::warning!(L::History, "{}", L::SaveHistory);
         }
+        let delegated = state.devices.delegated(&who);
         state.sessions.insert(
             id,
             Online {
                 who,
                 disconnect,
-                delegated: false,
+                delegated,
             },
         );
         Ok(SessionGuard {
@@ -346,6 +347,16 @@ impl ApprovalHub {
                 state.rotate();
                 Ok(json!({"ok":true,"temp_password":state.password}))
             }
+            AdminCmd::DeviceDelegation { device, enable } => {
+                let key = state.devices.set_delegate(&device, enable)?;
+                let State {
+                    devices, sessions, ..
+                } = &mut *state;
+                for s in sessions.values_mut().filter(|s| s.who.key == key) {
+                    s.delegated = devices.delegated(&s.who);
+                }
+                Ok(json!({"ok":true}))
+            }
             AdminCmd::Forget { device } => {
                 let key = state.devices.forget(&device)?;
                 state.sessions.retain(|_, s| s.who.key != key);
@@ -379,6 +390,16 @@ impl ApprovalHub {
             }
             AdminCmd::Delegate { ref session } | AdminCmd::Revoke { ref session } => {
                 let id = Uuid::parse_str(session)?;
+                if matches!(cmd, AdminCmd::Revoke { .. }) {
+                    let who = &state.sessions.get(&id).context("session not found")?.who;
+                    if state.devices.delegated(who) {
+                        let device = state.devices.rows[&who.key].id.clone();
+                        let key = state.devices.set_delegate(&device, false)?;
+                        for other in state.sessions.values_mut().filter(|s| s.who.key == key) {
+                            other.delegated = false;
+                        }
+                    }
+                }
                 let s = state.sessions.get_mut(&id).context("session not found")?;
                 s.delegated = matches!(cmd, AdminCmd::Delegate { .. });
                 Ok(json!({"ok":true,"session":session,"delegated":s.delegated}))
@@ -396,6 +417,7 @@ enum AdminCmd {
     Approve { id: u64 },
     ApproveRemember { id: u64 },
     Forget { device: String },
+    DeviceDelegation { device: String, enable: bool },
     Deny { id: u64 },
     Delegate { session: String },
     Revoke { session: String },
@@ -640,6 +662,28 @@ mod tests {
         assert!(hub.execute(None, AdminCmd::Approve { id }).is_err());
         waiting.abort();
     }
+    #[tokio::test]
+    async fn remembered_delegation_is_separate_from_login_and_revocable_offline() {
+        let hub = ApprovalHub::new("host".into());
+        let who = client("a", &["harness"]);
+        let session = hub.online(who.clone()).unwrap();
+        let device = hub.state.lock().unwrap().devices.rows[&who.key].id.clone();
+        let set = |enable| AdminCmd::DeviceDelegation {
+            device: device.clone(),
+            enable,
+        };
+        hub.execute(None, set(true)).unwrap();
+        assert!(hub.delegated(session.id));
+        assert!(hub.execute(Some(session.id), set(false)).is_err());
+        assert!(!hub.state.lock().unwrap().devices.trusts(&who));
+        drop(session);
+        let next = hub.online(who.clone()).unwrap();
+        assert!(hub.delegated(next.id));
+        drop(next);
+        hub.execute(None, set(false)).unwrap();
+        assert!(!hub.delegated(hub.online(who).unwrap().id));
+    }
+
     #[tokio::test]
     async fn delegation_is_scoped_rechecked_and_never_inherited() {
         let hub = ApprovalHub::new("host".into());

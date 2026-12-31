@@ -1,6 +1,6 @@
 {
   "name": "@nekodesk/tunnel",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "module",
   "engines": { "node": ">=22" },
   "exports": { ".": "./sdk.mjs", "./embedded": "./bridge/embedded.mjs", "./harness": "./bridge/harness.mjs", "./files": "./files.mjs", "./events": "./events.mjs", "./desktop": "./bridge/desktop.mjs", "./managed": "./bridge/managed.mjs", "./stdio": "./bridge/stdio.mjs" },

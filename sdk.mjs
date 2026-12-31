@@ -1,9 +1,9 @@
 // Node applications can own a child process or attach to an existing local client.
 import {spawn} from 'node:child_process'
 import {createConnection,createServer} from 'node:net'
-import {mkdtemp,rm,chmod} from 'node:fs/promises'
+import {lstat,unlink,mkdtemp,rm,chmod} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
-import {join} from 'node:path'
+import {dirname,join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {existsSync} from 'node:fs'
 import {once} from 'node:events'
@@ -173,6 +173,26 @@ export async function requests(session,cmd='list',id){
 }
 
 // The endpoint must be registered on the host and in its per-controller grant.
+// Recover only a refused, unchanged socket inside our private profile.
+export async function listenLocal(server,ipc){
+  const listen=async()=>{server.listen(ipc);await once(server,'listening')}
+  try{return await listen()}catch(error){
+    if(error.code!=='EADDRINUSE'||process.platform==='win32'||!ipc.startsWith('/'))throw error
+    const dir=await lstat(dirname(ipc)),old=await lstat(ipc)
+    if(!dir.isDirectory()||dir.uid!==process.getuid()||(dir.mode&0o077)||
+       !old.isSocket()||old.uid!==process.getuid())throw error
+    const probe=createConnection(ipc)
+    try{
+      await once(probe,'connect',{signal:AbortSignal.timeout(1000)})
+      throw error
+    }catch(e){if(e.code!=='ECONNREFUSED')throw error}
+    finally{probe.destroy()}
+    const now=await lstat(ipc)
+    if(!now.isSocket()||old.dev!==now.dev||old.ino!==now.ino||old.ctimeMs!==now.ctimeMs)throw error
+    await unlink(ipc)
+    await listen()
+  }
+}
 export async function register(ipc,handler){
   const sockets=new Set()
   const server=createServer({allowHalfOpen:true},s=>{
@@ -181,8 +201,7 @@ export async function register(ipc,handler){
     s.on('error',()=>s.destroy())
     Promise.resolve().then(()=>handler(s)).catch(e=>s.destroy(e))
   })
-  server.listen(ipc)
-  await once(server,'listening')
+  await listenLocal(server,ipc)
   if(!windows)await chmod(ipc,0o600)
   return {close:async()=>{for(const s of sockets)s.destroy();await new Promise(resolve=>server.close(resolve))}}
 }

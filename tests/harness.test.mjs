@@ -53,7 +53,8 @@ async function fixture(t){
       }
     }
   }
-  const provider=peerProvider(ctx,{webRoot:root})
+  const origins=[]
+  const provider=peerProvider(ctx,{webRoot:root,onPrompt:(peer,request)=>origins.push([peer.id,request.requestId])})
   const service=await registerHarness({ipc:'scoped:'+endpoint,provider})
   const clients=[]
   t.after(async()=>{
@@ -83,8 +84,18 @@ async function fixture(t){
       ...init,headers:{cookie:web.name+'='+web.secret,...headers},signal:AbortSignal.timeout(9000)})
     return {web,get}
   }
-  return {client,created,calls,opens:()=>opens,authenticate:h=>auth.authenticate({headers:h})}
+  return {client,created,calls,origins,opens:()=>opens,authenticate:h=>auth.authenticate({headers:h})}
 }
+
+test('prompt attribution comes from the tunnel peer',async t=>{
+  const fx=await fixture(t)
+  const client=await fx.client()
+  const response=await client.get('/api/session/prompt',{'content-type':'application/json'},{
+    method:'POST',body:JSON.stringify({payload:{args:{request:{sessionId:'s',requestId:'r'}}}})
+  })
+  assert.equal(response.status,200)
+  assert.deepEqual(fx.origins,[[1,'r']])
+})
 
 test('each tunnel gets one Host peer, isolated static bootstrap and no upstream credentials',async t=>{
   const fx=await fixture(t)

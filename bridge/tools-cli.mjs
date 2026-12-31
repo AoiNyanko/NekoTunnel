@@ -1,7 +1,7 @@
 // Optional headless owner UI. Use only a private Linux profile directory.
 // Never listen on a network interface or pass an owner cookie to a shell.
 import {createConnection,createServer} from 'node:net'
-import {once} from 'node:events'
+import {listenLocal} from '../sdk.mjs'
 import {chmod,lstat,readdir} from 'node:fs/promises'
 import {homedir} from 'node:os'
 import {join,resolve} from 'node:path'
@@ -47,8 +47,7 @@ export async function listenTools(dir,lending){
       socket.end(JSON.stringify(await action(lending,args)))
     }catch{socket.end('{"ok":false}')}
   })
-  server.listen(path)
-  await once(server,'listening')
+  await listenLocal(server,path)
   try{await chmod(path,0o600)}catch(e){server.close();throw e}
   server.unref()
   return ()=>new Promise(resolve=>server.close(resolve))

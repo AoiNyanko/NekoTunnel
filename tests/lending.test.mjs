@@ -118,3 +118,43 @@ test('disconnect cancels an in-flight request, reconnect never repeats it, remov
   assert.equal((await second).calls.length,0)
   assert.deepEqual(lending.list(),[])
 })
+
+test('a late close cannot revoke a new loan and prompt origin does not restrict other providers',async t=>{
+  const {a,connect,lending,handlers}=await setup(t)
+  const one=connect('first'),two=connect('second')
+  const old=lending.poll(one,{...offer,loan:'old'},signal)
+  const fresh=lending.poll(one,{...offer,loan:'new'},signal)
+  const other=lending.poll(two,offer,signal)
+  await lending.poll(one,{action:'close',loan:'old'},signal)
+  for(const {id} of lending.list())await lending.manage({op:'approve',id})
+  assert.equal(a.registered.size,2)
+  lending.prompt(two,{sessionId:'a',requestId:'r'})
+  const message={source:{kind:'user',rpcId:'r'},content:[]}
+  const decision=await handlers['agent/pre-step']({agent:a},async()=>({kind:'enter',messages:[message]}))
+  assert.ok(decision.messages[0].content[0].text.includes(lending.list()[1].source.split(' · ')[1]))
+  assert.equal(message.content.length,0)
+  assert.equal((await fresh).offers[0].state,'ready')
+  await Promise.all([old,other])
+  one.abort()
+  assert.equal(a.registered.size,1)
+  two.abort()
+})
+
+test('private Unix socket recovery refuses a live listener and a regular file',{skip:process.platform==='win32'},async t=>{
+  const {listenLocal}=await import('../sdk.mjs')
+  const {createServer}=await import('node:net')
+  const {execFileSync}=await import('node:child_process')
+  const {writeFile}=await import('node:fs/promises')
+  const {dir}=await setup(t)
+  const path=join(dir,'dead.sock')
+  assert.throws(()=>execFileSync(process.execPath,['-e',
+    "require('net').createServer().listen(process.argv[1],()=>process.kill(process.pid,'SIGKILL'))",path],
+    {stdio:'ignore'}),{signal:'SIGKILL'})
+  const server=createServer(socket=>socket.end())
+  await listenLocal(server,path)
+  try{await assert.rejects(listenLocal(createServer(),path),{code:'EADDRINUSE'})}
+  finally{await new Promise(resolve=>server.close(resolve))}
+  await writeFile(path,'safe')
+  await assert.rejects(listenLocal(createServer(),path))
+  assert.equal(await readFile(path,'utf8'),'safe')
+})

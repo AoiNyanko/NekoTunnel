@@ -202,6 +202,12 @@ enum RequestAction {
     Deny {
         id: u64,
     },
+    /// Remember delegation across authenticated logins, or withdraw it offline.
+    DeviceDelegation {
+        device: String,
+        #[arg(long)]
+        enable: bool,
+    },
     /// Allow this online session to approve other devices within its access scope.
     Delegate {
         session: String,
@@ -360,6 +366,9 @@ async fn main() -> Result<()> {
                     serde_json::json!({"cmd":"forget","device":device})
                 }
                 RequestAction::Deny { id } => serde_json::json!({"cmd": "deny", "id": id}),
+                RequestAction::DeviceDelegation { device, enable } => {
+                    serde_json::json!({"cmd":"device_delegation","device":device,"enable":enable})
+                }
                 RequestAction::Delegate { session } => {
                     serde_json::json!({"cmd": "delegate", "session": session})
                 }

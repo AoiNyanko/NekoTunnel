@@ -17,6 +17,10 @@ nt requests approve "$REQUEST_ID" --remember
 nt requests forget "$DEVICE_UUID"
 nt requests deny "$OTHER_REQUEST_ID"
 nt requests delegate "$SESSION_UUID"
+# 可选，使用 auth status 返回的 devices[].id。仅本机机主操作。
+nt requests device-delegation "$DEVICE_UUID" --enable
+# 撤销持续代批，设备离线也可执行
+nt requests device-delegation "$DEVICE_UUID"
 nt requests revoke "$SESSION_UUID"
 nt requests disconnect "$SESSION_UUID"
 ```
@@ -26,7 +30,7 @@ nt requests disconnect "$SESSION_UUID"
 - 控制端可用 `nekotunnel -c client.json connect HOST_ID --request-approval --ipc LOCAL_ENDPOINT --route auto`。手动请求最多等待 60 秒，队列上限 16 条。取消、超时或任一端断开都会撤回待处理项。同一请求的第一个有效决定生效。使用 TOTP 时，控制端通过本次进程的 `NEKO_OTP` 传入六位验证码。签名、服务、白名单和二次验证在入队前检查。
 - 本机机主可用 `--remember` 记住手动许可。下次仅当签名 ID、公钥和服务列表都匹配，且通过当前授权、白名单和二次验证后，才能免去重复批准。代审设备不能保存永久许可。用 `auth status` 返回的 `devices[].id` 执行 `requests forget`，撤销记忆并断开此公钥的所有会话。此操作不会禁用密码登录。配置旁的 `*.devices.json` 需要与主机配置一起保护。
 - `requests list` 只显示待处理申请。用其中的数字 `id` 批准或拒绝。对照机主状态中的 `client_id`、`key` 和 `services`，用 `session` UUID 给某一次在线连接代批权。`disconnect` 结束这次连接，长期许可继续保留。需要收回长期访问时请调整 `grant`、`revoke`、白名单或固定口令。
-- `nekotunnel.admin` 是保留服务，普通服务授权不会赋予管理权。即使之前已打开管理流，撤权后也无法继续做决定。被授权设备只可查看、批准或拒绝其服务范围以内的其他设备。相同公钥或相同非空控制端 ID 的申请不可代批。它不能获取临时密码、改变策略、转授权限或关闭其他会话。会话重建后需重新授权。
+- `nekotunnel.admin` 是保留服务，普通服务授权不会赋予管理权。即使之前已打开管理流，撤权后也无法继续做决定。被授权设备只可查看、批准或拒绝其服务范围以内的其他设备。相同公钥或相同非空控制端 ID 的申请不可代批。它不能获取临时密码、改变策略、转授权限或关闭其他会话。默认在会话重建后需重新授权。机主也可在接入记录中开启「重连后继续代审」。只有通过接入验证且签名 ID、公钥、服务范围均匹配的设备才恢复代审。它不会自动获得免密许可。撤销持续代审会同时收回该公钥的在线代审，移除设备也会清除此设置。
 - 接入审批与 Harness 的工具审批分开。授权完整 `harness` 允许操作整个实例，包含执行命令、修改文件和回答工具审批。只授权文件服务不会授予这些操作。
 
 ## 口令、控制端公钥和白名单

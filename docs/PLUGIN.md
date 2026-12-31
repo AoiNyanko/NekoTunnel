@@ -2,7 +2,7 @@
 
 ## Multiple instances
 
-Install the 0.2.1 plugin on each participating Web profile and restart each profile. The matching Android test app carries its own guest adapter.
+Install the 0.2.2 plugin on each participating Web profile and restart each profile. The matching Android test app carries its own guest adapter.
 
 * On the sharing device, open **共享本机 → 显示配对二维码**. Scan with dsh-Go or use **复制邀请链接**. The invitation includes the device ID, public keys and server endpoints. Treat it as identifying information. Passwords, session credentials and access grants are excluded. Check the key with the owner if you receive an invitation over an untrusted channel.
 * On the controller, use **粘贴邀请** or manual entry. A saved device is pinned on its first successful login. Changing its key requires a new pairing. Configure optional tools when editing the device. New connections have no borrowed tools by default.
@@ -15,7 +15,7 @@ For a headless Linux Web profile the local owner may use the plugin's `node brid
 ## Install into the Web profile
 
 ```sh
-dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.2.1/dsh-nekotunnel.tgz
+dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.2.2/dsh-nekotunnel.tgz
 ```
 
 Alternatively, pass a local .tgz path. No npm account or install script is needed. The plugin loads a native module inside the Host and stays idle without configuration.

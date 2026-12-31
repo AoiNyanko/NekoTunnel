@@ -44,7 +44,7 @@ export async function installSettings(ctx){
   const lending=await installLending(ctx,dir)
   const devices=await directory({dir,client,lending})
   let hub
-  const provider=peerProvider(ctx,{onPeer(peer,{sessionId,publicKey}){
+  const provider=peerProvider(ctx,{onPrompt:lending.prompt,onPeer(peer,{sessionId,publicKey}){
     lending.bind(peer,{sessionId,publicKey})
     if(!runtime||!hub)return
     const {sessions,devices}=runtime.admin({cmd:'status'})
@@ -183,6 +183,9 @@ export async function installSettings(ctx){
           if(!profile||typeof p.enabled!=='boolean'||external)throw Error('Invalid preference')
           await writeFile(pref,p.enabled?binding(profile):'off',{mode:0o600})
           auto=p.enabled
+          break
+        case 'device_delegation':
+          runtime.admin({cmd:p.action,device:p.device,enable:p.enable})
           break
         case 'forget':
           if(runtime)runtime.admin({cmd:'forget',device:p.device})

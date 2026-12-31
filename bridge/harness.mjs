@@ -131,7 +131,7 @@ function desktopAssets(root,ctx,peer){
 
 // Use a separate ephemeral credential for each authenticated tunnel session.
 // It exists only on the Host loopback hop. Never forward a Desktop owner cookie.
-export function peerProvider(ctx,{webRoot,onPeer}={}){
+export function peerProvider(ctx,{webRoot,onPeer,onPrompt}={}){
   const peers=new Map()
   const unregister=ctx.connection.authentication.register({
     authenticate({headers}){
@@ -163,6 +163,16 @@ export function peerProvider(ctx,{webRoot,onPeer}={}){
           x.response.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'})
             .end(JSON.stringify({projects,archived}))
           return
+        }
+        const req=x.request
+        if(onPrompt&&req.method==='POST'&&req.url==='/api/session/prompt'){
+          let size=0
+          const chunks=[]
+          req.on('data',chunk=>{size+=chunk.length;if(size<=1048576)chunks.push(chunk)})
+          req.once('end',()=>{
+            if(size>1048576)return
+            try{onPrompt(peer,JSON.parse(Buffer.concat(chunks)).payload.args.request)}catch{}
+          })
         }
         forward(x,target)
       })

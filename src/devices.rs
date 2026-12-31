@@ -15,6 +15,8 @@ pub(super) struct Device {
     pub key: String,
     pub last_login: u64,
     pub trusted: bool,
+    #[serde(default)]
+    pub delegated: bool,
     services: Vec<String>,
 }
 
@@ -48,6 +50,24 @@ impl Directory {
                 d.trusted && d.client_id == who.client_id && d.services == who.services
             })
     }
+    pub fn delegated(&self, who: &Controller) -> bool {
+        !who.client_id.is_empty()
+            && self.rows.get(&who.key).is_some_and(|d| {
+                d.delegated && d.client_id == who.client_id && d.services == who.services
+            })
+    }
+    pub fn set_delegate(&mut self, id: &str, enable: bool) -> Result<String> {
+        let mut next = self.clone();
+        let row = next
+            .rows
+            .values_mut()
+            .find(|d| d.id == id)
+            .ok_or_else(|| anyhow::anyhow!("device not found"))?;
+        row.delegated = enable;
+        let key = row.key.clone();
+        self.commit(next)?;
+        Ok(key)
+    }
     fn commit(&mut self, next: Self) -> Result<()> {
         if let Some(p) = &self.path {
             crate::identity::atomic_json(p, &next)?;
@@ -68,6 +88,7 @@ impl Directory {
                 .unwrap_or_else(|| Uuid::new_v4().to_string()),
             client_id: who.client_id.clone(),
             key: who.key.clone(),
+            delegated: self.delegated(who),
             trusted: remember || self.trusts(who),
             services: who.services.clone(),
             last_login: SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64,
@@ -76,7 +97,7 @@ impl Directory {
             let remove = next
                 .rows
                 .values()
-                .filter(|d| !d.trusted)
+                .filter(|d| !d.trusted && !d.delegated)
                 .min_by_key(|d| d.last_login)
                 .map(|d| d.key.clone())
                 .ok_or_else(|| anyhow::anyhow!("directory full"))?;
