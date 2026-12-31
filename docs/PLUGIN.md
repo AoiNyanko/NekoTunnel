@@ -2,7 +2,9 @@
 
 ## Multiple instances
 
-Install the 0.2.3 plugin on each participating Web profile and restart each profile. The matching Android test app carries its own guest adapter.
+Install the 0.2.4 plugin on each participating Web profile and restart each profile. The Android Debug build with the 0.2.3 guest adapter remains compatible.
+
+**只读历史** means the browser can read the controller's stream, but cannot reach the separate workspace listener. In that mode the device index hides native workspace and new-session actions. Select **刷新** to check again after restoring access.
 
 From a named conversation's native row menu, choose **在所有设备搜索同名会话**. This opens **项目与会话** with the title as the initial query. Hosts that expose the workspace header action also get a shortcut there. The native sidebar still lists its own Host's rows. [Upstream discussion of source-aware navigation](https://github.com/deepseek-ai/deepseek-harness/discussions/8404#discussioncomment-20944507).
 
@@ -27,7 +29,7 @@ For a headless Linux Web profile the local owner may use the plugin's `node brid
 ## Install into the Web profile
 
 ```sh
-dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.2.3/dsh-nekotunnel.tgz
+dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.2.4/dsh-nekotunnel.tgz
 ```
 
 Alternatively, pass a local .tgz path. No npm account or install script is needed. The plugin loads a native module inside the Host and stays idle without configuration.

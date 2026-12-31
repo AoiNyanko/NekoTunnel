@@ -1,11 +1,11 @@
 # NekoTunnel
 
-**[0.2.3 · 会话来源与远程历史](https://github.com/AoiNyanko/NekoTunnel/releases/tag/v0.2.3)**　Windows 和 Linux 的 x64、ARM64 包包含 Cordis Host 插件、独立 CLI、Node SDK 和动态库。参阅[插件安装与管理](docs/PLUGIN.md)与[逐节点中继规则](docs/NETWORK.md)。[dsh-Go Android 测试版](https://github.com/AoiNyanko/dsh-Go/releases)单独提供。
+**[0.2.4 · 只读工作区与选中态修复](https://github.com/AoiNyanko/NekoTunnel/releases/tag/v0.2.4)**　Windows 和 Linux 的 x64、ARM64 包包含 Cordis Host 插件、独立 CLI、Node SDK 和动态库。参阅[插件安装与管理](docs/PLUGIN.md)与[逐节点中继规则](docs/NETWORK.md)。[dsh-Go Android 测试版](https://github.com/AoiNyanko/dsh-Go/releases)单独提供。
 
 原版 DeepSeek Harness Web 安装后重启 `dsh web`，在本机「设置 → 远程连接 → NekoTunnel」配置服务器、连接远端或共享本机。首次安装默认关闭共享。请只批准可信设备，接入者拥有该 Harness 的完整操作权限。
 
 ```sh
-dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.2.3/dsh-nekotunnel.tgz
+dsh plugin --profile web add https://github.com/AoiNyanko/NekoTunnel/releases/download/v0.2.4/dsh-nekotunnel.tgz
 ```
 
 把 RustDesk 的设备连接能力交给应用使用。内嵌运行时或独立的无头进程负责注册 ID、验证签名、打洞、中继和端到端加密。应用按名字打开双工字节流，使用本地 Unix Socket 或 Windows 命名管道接入。无需启动远程桌面，无需配置子网路由。

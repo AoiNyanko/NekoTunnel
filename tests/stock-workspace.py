@@ -336,6 +336,16 @@ def check(a, b, server, observer, mcp):
         tree.get_by_text('另一条验收会话', exact=True).first.click()
         history = a.locator('.nt-history')
         history.get_by_text('历史样例 47', exact=True).wait_for(timeout=21000)
+        tree.get_by_text('只读历史', exact=True).wait_for()
+        assert not tree.locator('.nt-heading button + button').count()
+        assert not tree.get_by_text('打开工作区', exact=True).count()
+        selected = tree.locator('.nt-project button[aria-pressed=true]')
+        selected.hover()
+        a.wait_for_function("""() => {
+          const row=document.querySelector('.nt-project button[aria-pressed=true]')
+          return row && getComputedStyle(row).backgroundColor==='rgb(40, 71, 153)'
+        }""")
+        print('Readable selected row and read-only actions passed', flush=True)
         history.get_by_text('加载更早的消息', exact=True).click()
         history.get_by_text('历史样例 0', exact=True).wait_for()
         seed(b, observer, extra, 'live')
